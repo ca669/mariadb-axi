@@ -53,17 +53,17 @@ export function loginHint(): string {
   return `Run \`printf %s "$DB_PASSWORD" | ${tool().name} auth login --profile <name> --host <host> --user <user> --password-stdin\` (or --no-password)`;
 }
 
-/** `mysql://user:pass@host:port/db?socket=/path&tls=true`. Errors never echo the URL: it may hold a password. */
+/** `mariadb://user:pass@host:port/db?socket=/path&tls=true` (`mysql://` is an alias). Errors never echo the URL: it may hold a password. */
 export function parseUrl(raw: string, label: string): Target {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw usageError(`${label} is not a valid URL - expected mysql://user:password@host:port/database`);
+    throw usageError(`${label} is not a valid URL - expected mariadb://user:password@host:port/database`);
   }
-  if (url.protocol !== "mysql:") throw usageError(`${label} must start with mysql://`);
+  if (url.protocol !== "mariadb:" && url.protocol !== "mysql:") throw usageError(`${label} must start with mariadb://`);
   const user = decodeURIComponent(url.username);
-  if (!user) throw usageError(`${label} has no user - expected mysql://user:password@host:port/database`);
+  if (!user) throw usageError(`${label} has no user - expected mariadb://user:password@host:port/database`);
   const port = url.port ? Number(url.port) : 3306;
   const database = decodeURIComponent(url.pathname.replace(/^\//, "")) || undefined;
   const socket = url.searchParams.get("socket") ?? undefined;
@@ -135,7 +135,7 @@ export async function resolveTarget(options: TargetOptions = {}): Promise<Target
   } else {
     const name = selectedProfile(options.profile);
     const profiles = readConfig().profiles ?? {};
-    if (!name) throw axiError("no connection configured", "AUTH_REQUIRED", [loginHint(), `Or set ${urlVar}=mysql://user:password@host:port/database`]);
+    if (!name) throw axiError("no connection configured", "AUTH_REQUIRED", [loginHint(), `Or set ${urlVar}=mariadb://user:password@host:port/database`]);
     const profile = profiles[name];
     if (profile === undefined) throw usageError(`no profile '${name}'`, [`profiles: ${Object.keys(profiles).join(", ") || "none"}`, loginHint()]);
     const problem = profileProblem(profile);

@@ -1,0 +1,43 @@
+{
+  "name": "mariadb-rw-axi",
+  "version": "0.1.0",
+  "description": "WRITE ACCESS - loopback hosts only. MariaDB CLI for agents that CAN MODIFY AND DROP DATA on local databases - exec, import, create/drop databases, plus every read-only mariadb-axi command. Use mariadb-axi for anything that is not a local dev database.",
+  "type": "module",
+  "keywords": [
+    "mariadb",
+    "sql",
+    "cli",
+    "agent",
+    "axi",
+    "toon"
+  ],
+  "bin": {
+    "mariadb-rw-axi": "dist/mariadb-rw-axi.js"
+  },
+  "files": [
+    "dist",
+    "skills/mariadb-rw-axi",
+    "LICENSE",
+    "README.md"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.1",
+    "@toon-format/toon": "^4.4.0",
+    "axi-sdk-js": "^0.1.13",
+    "mysql2": "^3.24.6"
+  },
+  "author": "Pascal Misler",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ca669/mariadb-axi.git",
+    "directory": "packages/mariadb-rw-axi"
+  },
+  "homepage": "https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-rw-axi#readme",
+  "bugs": {
+    "url": "https://github.com/ca669/mariadb-axi/issues"
+  }
+}

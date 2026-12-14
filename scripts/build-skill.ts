@@ -3,12 +3,12 @@
 //   pnpm run build:skill            # write the files
 //   pnpm run build:skill -- --check # exit 1 if a committed file is stale
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { skillMarkdown as roSkill } from "../packages/mysql-axi/src/skill.js";
-import { skillMarkdown as rwSkill } from "../packages/mysql-rw-axi/src/skill.js";
+import { skillMarkdown as roSkill } from "../packages/mariadb-axi/src/skill.js";
+import { skillMarkdown as rwSkill } from "../packages/mariadb-rw-axi/src/skill.js";
 
 const check = process.argv.includes("--check");
 let stale = false;
-for (const [name, render] of [["mysql-axi", roSkill], ["mysql-rw-axi", rwSkill]] as const) {
+for (const [name, render] of [["mariadb-axi", roSkill], ["mariadb-rw-axi", rwSkill]] as const) {
   const dir = new URL(`../packages/${name}/skills/${name}/`, import.meta.url);
   const target = new URL("SKILL.md", dir);
   const expected = render();

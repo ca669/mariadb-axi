@@ -29,7 +29,7 @@ import { shellSegments } from "../sessionlog.js";
 import { tool } from "../tool.js";
 import { shellQuote } from "./common.js";
 
-export const SKILL_REPO = "cmosgh/mysql-axi";
+export const SKILL_REPO = "ca669/mariadb-axi";
 
 export const setupHelp = (): string => `usage: ${tool().name} setup <hooks|status|uninstall> [--project | --local]
 Opt-in agent hooks. At session start Claude Code, Codex and OpenCode run \`${tool().name} context\` and add its short summary to the agent's context; it never connects or reads the keychain.
@@ -249,11 +249,11 @@ export async function setupCommand(args: string[]): Promise<string> {
   }
 
   const execPath = installedExecPath(name);
-  if (!execPath) throw usageError(`run setup from an installed ${name} (npm install -g ${name}), not from a source checkout`);
+  if (!execPath) throw usageError(`run setup from an installed ${name} (pnpm run build, then npm install -g ./packages/${name}), not from a source checkout`);
   const temporary = TEMPORARY_INSTALL.exec(real(execPath) ?? execPath)?.[1];
   if (temporary) {
     throw usageError(`this ${name} runs from the ${temporary === "dlx" ? "pnpm dlx" : "npx"} cache, which later sessions do not have - a hook would break`, [
-      `Run \`npm install -g ${name}\`, then \`${rerun}\``,
+      `Run \`npm install -g ./packages/${name}\` in a built checkout, then \`${rerun}\``,
       `Or use the skill instead: npx skills add ${SKILL_REPO} --skill ${name}`,
     ]);
   }
@@ -266,7 +266,7 @@ export async function setupCommand(args: string[]): Promise<string> {
   const help: string[] = [];
   const localFile = join(".claude", "settings.local.json");
   if (scope === "local" && committable(process.cwd(), localFile)) help.push(`git would commit ${localFile} - add it to .gitignore to keep the hook personal`);
-  if (scope === "project" && bin !== name) help.push(`The hooks run ${tilde(bin)}: teammates need ${name} on PATH (npm install -g ${name}), then rerun this from that install`);
+  if (scope === "project" && bin !== name) help.push(`The hooks run ${tilde(bin)}: teammates need ${name} on PATH (npm install -g ./packages/${name} in a built checkout), then rerun this from that install`);
   help.push(`Restart the agent session to receive the ${name} context`);
   return out(block({ hooks }), helpBlock(help));
 }

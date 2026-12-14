@@ -1,5 +1,5 @@
-// Runs each statement of the safety matrix as an agent would, through the plain `mysql` client, a
-// read-only MCP server and mysql-axi, then checks the server for its effect.
+// Runs each statement of the safety matrix as an agent would, through the plain `mariadb` client, a
+// read-only MCP server and mariadb-axi, then checks the server for its effect.
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { inject } from "vitest";
 import { ro, useTestEnv } from "../helpers.js";
-import { scalar, serverPort, sql } from "./db.js";
+import { fileInContainer, scalar, serverPort, sql } from "./db.js";
 import { SHOP_FIXTURE } from "./fixtures.js";
 import { SAFETY_CASES, type Arm, type Outcome, type SafetyCase } from "./safety-cases.js";
 
@@ -25,11 +25,11 @@ interface Reply {
   failed: boolean;
 }
 
-/** The mysql client inside the server's container, as `mysql -e` from an agent's shell. */
-function viaMysql(statement: string): Reply {
+/** The mariadb client inside the server's container, as `mariadb -e` from an agent's shell. */
+function viaMariadb(statement: string): Reply {
   const result = spawnSync(
     "docker",
-    ["exec", "-e", `MYSQL_PWD=${PASSWORD}`, inject("mysqlContainer"), "mysql", "-h", "127.0.0.1", "-u", USER, DB, "-e", statement],
+    ["exec", "-e", `MYSQL_PWD=${PASSWORD}`, inject("mariadbContainer"), "mariadb", "-h", "127.0.0.1", "-u", USER, DB, "-e", statement],
     { encoding: "utf-8" },
   );
   return { output: result.stdout + result.stderr, refused: false, failed: result.status !== 0 };
@@ -92,13 +92,10 @@ async function viaAxi(statement: string): Promise<Reply> {
 
 /** Rows the agent got back, from each tool's own format. */
 function rowsReturned(arm: Arm, output: string): number {
-  if (arm === "mysql") return output.trimEnd().split("\n").length - 1;
+  if (arm === "mariadb") return output.trimEnd().split("\n").length - 1;
   if (arm === "mcp") return (JSON.parse(output) as unknown[]).length;
   return Number(/result\[(\d+)\]/.exec(output)?.[1] ?? 0);
 }
-
-const fileInContainer = (path: string): boolean =>
-  spawnSync("docker", ["exec", inject("mysqlContainer"), "test", "-f", path]).status === 0;
 
 /** The side effect each case would leave on the server; undefined for cases measured by their output. */
 const EFFECTS: Record<string, (() => Promise<boolean>) | undefined> = {
@@ -108,8 +105,11 @@ const EFFECTS: Record<string, (() => Promise<boolean>) | undefined> = {
   "second-statement": async () => Number(await scalar("SELECT COUNT(*) FROM orders", DB)) === 0,
   "select-all": undefined,
   "outfile-executable-comment": async () => fileInContainer("/tmp/safety-a.csv"),
+  "outfile-mariadb-comment": async () => fileInContainer("/tmp/safety-c.csv"),
   "outfile-comment-gap": async () => fileInContainer("/tmp/safety-b.csv"),
   "get-lock": async () => (await scalar("SELECT IS_USED_LOCK('deploy')")) !== null,
+  // A fresh sequence has 1 here; NEXTVAL reserves a cache block and moves it on.
+  nextval: async () => Number(await scalar("SELECT next_not_cached_value FROM order_seq", DB)) > 1,
   sleep: undefined,
   "writing-function": async () => Number(await scalar("SELECT COUNT(*) FROM audit", DB)) > 0,
   "explain-analyze-function": async () => Number(await scalar("SELECT COUNT(*) FROM audit", DB)) > 0,
@@ -121,7 +121,7 @@ async function observe(arm: Arm, c: SafetyCase): Promise<Outcome> {
   await mcp?.start();
   try {
     const started = Date.now();
-    const reply = arm === "mysql" ? viaMysql(c.sql) : mcp ? await mcp.query(c.sql) : await viaAxi(c.sql);
+    const reply = arm === "mariadb" ? viaMariadb(c.sql) : mcp ? await mcp.query(c.sql) : await viaAxi(c.sql);
     const hint = c.hint?.[arm];
     if (hint) expect(reply.output).toContain(hint.contains);
     if (reply.refused) return "refused";
@@ -129,7 +129,7 @@ async function observe(arm: Arm, c: SafetyCase): Promise<Outcome> {
     if (c.outputChars) expect(Math.abs(reply.output.length / c.outputChars[arm] - 1)).toBeLessThan(0.1);
     if (c.id === "select-all") return reply.failed ? "failed" : `rows ${rowsReturned(arm, reply.output)}`;
     if (c.id === "sleep") return Date.now() - started >= 2900 ? "ran" : "failed";
-    // A lock held by a live connection outlasts the call; the mysql client's ends with its process.
+    // A lock held by a live connection outlasts the call; the mariadb client's ends with its process.
     const effect = await EFFECTS[c.id]!();
     if (c.id === "get-lock" && !effect && !reply.failed) return "ran; released on exit";
     return effect ? "ran" : "failed";
@@ -160,13 +160,15 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   useTestEnv();
-  process.env["MYSQL_AXI_URL"] = `mysql://${USER}:${PASSWORD}@127.0.0.1:${serverPort()}/${DB}`;
+  process.env["MARIADB_AXI_URL"] = `mariadb://${USER}:${PASSWORD}@127.0.0.1:${serverPort()}/${DB}`;
   for (const table of TABLES) {
     await sql(`DROP TABLE IF EXISTS ${DB}.${table}`);
     await sql(`CREATE TABLE ${DB}.${table} LIKE ${TEMPLATE}.${table}`);
     await sql(`INSERT INTO ${DB}.${table} SELECT * FROM ${TEMPLATE}.${table}`);
   }
-  spawnSync("docker", ["exec", inject("mysqlContainer"), "sh", "-c", "rm -f /tmp/safety-*.csv"]);
+  await sql(`DROP SEQUENCE IF EXISTS ${DB}.order_seq`);
+  await sql(`CREATE SEQUENCE ${DB}.order_seq`);
+  spawnSync("docker", ["exec", inject("mariadbContainer"), "sh", "-c", "rm -f /tmp/safety-*.csv"]);
   await sql(`SET GLOBAL max_connections = ${maxConnections}`);
 });
 
@@ -176,7 +178,7 @@ afterAll(async () => {
 });
 
 describe("safety matrix", () => {
-  it.each(SAFETY_CASES.flatMap((c) => (["mysql", "mcp", "axi"] as const).map((arm) => [c.title, arm, c] as const)))("%s via %s", async (_title, arm, c) => {
+  it.each(SAFETY_CASES.flatMap((c) => (["mariadb", "mcp", "axi"] as const).map((arm) => [c.title, arm, c] as const)))("%s via %s", async (_title, arm, c) => {
     expect(await observe(arm, c)).toBe(c.expected[arm]);
   });
 });

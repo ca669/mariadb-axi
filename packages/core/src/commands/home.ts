@@ -33,7 +33,7 @@ export function homeHeader(description: string): string {
 /** The configured connection and profiles, from config and env only: no network, no keychain. */
 export function connectionStatus(): { blocks: string[]; help: string[] } {
   const urlVar = `${tool().envPrefix}_URL`;
-  if (!isConfigured()) return { blocks: [block({ status: "not configured" })], help: [loginHint(), `Or set ${urlVar}=mysql://user:password@host:port/database`] };
+  if (!isConfigured()) return { blocks: [block({ status: "not configured" })], help: [loginHint(), `Or set ${urlVar}=mariadb://user:password@host:port/database`] };
   const status: Obj = {};
   const url = env("URL");
   if (url) {
@@ -70,7 +70,7 @@ const n = (value: unknown): number => (value === null || value === undefined ? 0
 
 function serverText(version: unknown, readOnly: unknown): string {
   const v = String(version ?? "unknown");
-  const product = /mariadb/i.test(v) ? `MariaDB ${v.split("-")[0]}` : `MySQL ${v}`;
+  const product = /mariadb/i.test(v) ? `MariaDB ${v.split("-")[0]}` : `${v} - not MariaDB`;
   return Number(readOnly) === 1 ? `${product} - read_only is on` : product;
 }
 

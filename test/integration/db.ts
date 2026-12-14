@@ -8,14 +8,15 @@ import mysql from "mysql2/promise";
 import { inject } from "vitest";
 import { shellQuote } from "../../packages/core/src/commands/common.js";
 import { useTestEnv } from "../helpers.js";
+import { driverUrl } from "./server.js";
 
-export const rootUrl = (database?: string): string => `${inject("mysqlRootUrl")}${database ? `/${database}` : ""}`;
+export const rootUrl = (database?: string): string => `${inject("mariadbRootUrl")}${database ? `/${database}` : ""}`;
 
-export const serverPort = (): number => Number(new URL(inject("mysqlRootUrl")).port);
+export const serverPort = (): number => Number(new URL(inject("mariadbRootUrl")).port);
 
 /** Admin access that bypasses the tools: fixtures and after-the-fact checks. */
 export async function sql<T = Record<string, unknown>>(query: string, database?: string, values: unknown[] = []): Promise<T[]> {
-  const conn = await mysql.createConnection({ uri: rootUrl(database) });
+  const conn = await mysql.createConnection({ uri: driverUrl(rootUrl(database)) });
   try {
     const [rows] = await conn.query(query, values);
     return (Array.isArray(rows) ? rows : []) as T[];
@@ -35,23 +36,26 @@ export async function scratchDatabase(name: string, fixture: readonly string[] =
   await sql(`DROP DATABASE IF EXISTS \`${name}\``);
   await sql(`CREATE DATABASE \`${name}\``);
   for (const statement of fixture) await sql(statement, name);
-  process.env["MYSQL_AXI_URL"] = rootUrl(name);
-  process.env["MYSQL_RW_AXI_URL"] = rootUrl(name);
+  process.env["MARIADB_AXI_URL"] = rootUrl(name);
+  process.env["MARIADB_RW_AXI_URL"] = rootUrl(name);
   return name;
 }
 
-/** Runs a statement as root inside the test container, e.g. mysqldump. */
+/** Whether a file exists inside the test container (what INTO OUTFILE would leave behind). */
+export const fileInContainer = (path: string): boolean => spawnSync("docker", ["exec", inject("mariadbContainer"), "test", "-f", path]).status === 0;
+
+/** Runs a command as root inside the test container, e.g. mariadb-dump (the mariadb clients read MYSQL_PWD). */
 export function inContainer(args: string[]): string {
-  const password = new URL(inject("mysqlRootUrl")).password;
-  const result = spawnSync("docker", ["exec", "-e", `MYSQL_PWD=${password}`, inject("mysqlContainer"), ...args], { encoding: "utf-8" });
+  const password = new URL(inject("mariadbRootUrl")).password;
+  const result = spawnSync("docker", ["exec", "-e", `MYSQL_PWD=${password}`, inject("mariadbContainer"), ...args], { encoding: "utf-8" });
   if (result.status !== 0) throw new Error(`docker exec ${args.join(" ")} failed: ${result.stderr}`);
   return result.stdout;
 }
 
 const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 const bins = {
-  ro: fileURLToPath(new URL("../../packages/mysql-axi/bin/mysql-axi.ts", import.meta.url)),
-  rw: fileURLToPath(new URL("../../packages/mysql-rw-axi/bin/mysql-rw-axi.ts", import.meta.url)),
+  ro: fileURLToPath(new URL("../../packages/mariadb-axi/bin/mariadb-axi.ts", import.meta.url)),
+  rw: fileURLToPath(new URL("../../packages/mariadb-rw-axi/bin/mariadb-rw-axi.ts", import.meta.url)),
 };
 
 /** The real bin in a child process: stdin, exit codes and process wiring. */
@@ -62,11 +66,11 @@ export function spawnCli(which: keyof typeof bins, args: string[], input?: strin
 
 let binDir: string | undefined;
 
-/** A PATH entry where `mysql-axi` and `mysql-rw-axi` run the bins from source. */
+/** A PATH entry where `mariadb-axi` and `mariadb-rw-axi` run the bins from source. */
 function shims(): string {
   if (binDir) return binDir;
-  binDir = mkdtempSync(join(tmpdir(), "mysql-axi-bin-"));
-  for (const [which, name] of [["ro", "mysql-axi"], ["rw", "mysql-rw-axi"]] as const) {
+  binDir = mkdtempSync(join(tmpdir(), "mariadb-axi-bin-"));
+  for (const [which, name] of [["ro", "mariadb-axi"], ["rw", "mariadb-rw-axi"]] as const) {
     writeFileSync(join(binDir, name), `#!/bin/sh\nexec ${[process.execPath, tsxCli, bins[which]].map(shellQuote).join(" ")} "$@"\n`, { mode: 0o755 });
   }
   return binDir;

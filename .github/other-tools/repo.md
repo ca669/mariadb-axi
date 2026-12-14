@@ -1,6 +1,7 @@
 <!-- axi-tools:start -->
 ## Other AXI tools
 
+- [`mysql-axi`](https://github.com/cmosgh/mysql-axi): Read-only MySQL CLI for agents, plus `mysql-rw-axi` (write-capable MySQL CLI for agents, loopback hosts only) - the upstream of this fork
 - [`atl-axi`](https://github.com/cmosgh/atl-axi): Atlassian Jira Cloud CLI for agents
 - [`bb-axi`](https://github.com/cmosgh/bb-axi): Bitbucket Cloud CLI for agents
 - [`hetzner-axi`](https://github.com/cmosgh/hetzner-axi): Hetzner Cloud CLI for agents

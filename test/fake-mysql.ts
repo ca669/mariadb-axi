@@ -2,6 +2,10 @@
 // replies per SQL text through `fake.responder` and inspect `fake.calls`.
 import { EventEmitter } from "node:events";
 
+/** connection.ts SERVER_SQL; importing it here would load the mocked mysql2 from inside its own mock. */
+const SERVER_SQL = "SELECT VERSION() AS server_version, @@SESSION.sql_mode AS sql_mode";
+const DEFAULT_SQL_MODE = "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION";
+
 export interface Reply {
   columns?: string[];
   /** mysql2 column type ids, parallel to `columns` (default VAR_STRING). */
@@ -24,6 +28,11 @@ export const fake = {
   calls: [] as Array<{ sql: string; values: unknown[] }>,
   connections: [] as ConnectionRecord[],
   connectError: undefined as Reply["error"] | undefined,
+  /** What the server check every session opens with answers: VERSION() and @@SESSION.sql_mode. */
+  serverVersion: "10.11.20-MariaDB-ubu2204",
+  sqlMode: DEFAULT_SQL_MODE,
+  /** Version checks answered; they are not in `calls`. */
+  versionChecks: 0,
 };
 
 export function resetFake(): void {
@@ -31,6 +40,9 @@ export function resetFake(): void {
   fake.calls = [];
   fake.connections = [];
   fake.connectError = undefined;
+  fake.serverVersion = "10.11.20-MariaDB-ubu2204";
+  fake.sqlMode = DEFAULT_SQL_MODE;
+  fake.versionChecks = 0;
 }
 
 function driverError(e: NonNullable<Reply["error"]>): Error {
@@ -38,6 +50,10 @@ function driverError(e: NonNullable<Reply["error"]>): Error {
 }
 
 function reply(sql: string, values: unknown[]): Reply {
+  if (sql === SERVER_SQL) {
+    fake.versionChecks++;
+    return { columns: ["server_version", "sql_mode"], rows: [[fake.serverVersion, fake.sqlMode]] };
+  }
   fake.calls.push({ sql, values });
   const scripted = fake.responder(sql, values);
   if (scripted) return scripted;

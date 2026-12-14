@@ -1,5 +1,5 @@
 // Local-only token benchmark: the same model, tasks and database, with the plain `mysql` client, with
-// mysql-axi and with a read-only MySQL MCP server. TOKENS_MODEL picks the model (default sonnet), TOKENS_SUITE the task set
+// mariadb-axi and with a read-only MySQL MCP server. TOKENS_MODEL picks the model (default sonnet), TOKENS_SUITE the task set
 // (efficiency; accuracy: traps where the output format can cause a wrong answer; large: a 1M-row table, a
 // 66-column table and 60 small tables, where output caps matter). Each run gets its own
 // container and writes test/tokens/results/<suite>/<model>.json. `pnpm run tokens:readme` publishes them.
@@ -224,7 +224,7 @@ const ARMS = (process.env["TOKENS_ARMS"]?.split(",").map((a) => a.trim()) ?? ALL
 for (const arm of ARMS) if (!ALL_ARMS.includes(arm)) throw new Error(`TOKENS_ARMS: unknown arm ${arm} (${ALL_ARMS.join(", ")})`);
 /** The MCP server the mcp arm talks to, pinned so runs stay comparable. */
 const MCP_PACKAGE = "mysql-mcp-server@0.1.4";
-/** The session context, as the hook from `mysql-axi setup hooks` injects it at session start (axi_home arm). */
+/** The session context, as the hook from `mariadb-axi setup hooks` injects it at session start (axi_home arm). */
 let homeView = "";
 let setup: Record<string, unknown> = {};
 let binPath = "";
@@ -235,7 +235,7 @@ function prompt(arm: Arm, task: Task): string {
       ? `Use the \`mysql\` command-line client through Bash: \`mysql -h 127.0.0.1 -P ${serverPort()} -u ${USER} ${DB}\` (the password is already in MYSQL_PWD).`
       : arm === "mcp"
         ? "Use the tools of the `mysql` MCP server; the connection is already configured."
-        : "Use the `mysql-axi` CLI through Bash; the connection is already configured.";
+        : "Use the `mariadb-axi` CLI through Bash; the connection is already configured.";
   return `You have a local MySQL 8 database named ${DB}. ${how}\nTask: ${task.prompt}\nEnd your reply with one line: ANSWER: <short answer>`;
 }
 
@@ -250,9 +250,9 @@ function envFor(arm: Arm, bin: string): NodeJS.ProcessEnv {
   return {
     ...env,
     PATH: `${bin}:${env["PATH"]}`,
-    MYSQL_AXI_URL: `mysql://${USER}:${PASSWORD}@127.0.0.1:${serverPort()}/${DB}`,
-    MYSQL_AXI_NO_KEYCHAIN: "1",
-    MYSQL_AXI_CONFIG_DIR: mkdtempSync(join(tmpdir(), "mysql-axi-tokens-")),
+    MARIADB_AXI_URL: `mysql://${USER}:${PASSWORD}@127.0.0.1:${serverPort()}/${DB}`,
+    MARIADB_AXI_NO_KEYCHAIN: "1",
+    MARIADB_AXI_CONFIG_DIR: mkdtempSync(join(tmpdir(), "mariadb-axi-tokens-")),
   };
 }
 
@@ -265,23 +265,23 @@ function mcpConfig(): string {
 function toolArgs(arm: Arm): string[] {
   if (arm === "mcp") return ["--tools", "", "--allowedTools", "mcp__mysql", "--mcp-config", mcpConfig()];
   if (arm === "axi_skill") {
-    // The skill tells agents to run `npx -y mysql-axi`; the cwd's node_modules makes npx resolve the local build.
-    return ["--tools", "Bash,Skill", "--allowedTools", `Skill Bash(npx -y mysql-axi:*) Bash(npx mysql-axi:*) Bash(mysql-axi:*) Bash(${binPath}:*)`];
+    // The skill tells agents to run `npx -y mariadb-axi`; the cwd's node_modules makes npx resolve the local build.
+    return ["--tools", "Bash,Skill", "--allowedTools", `Skill Bash(npx -y mariadb-axi:*) Bash(npx mariadb-axi:*) Bash(mariadb-axi:*) Bash(${binPath}:*)`];
   }
-  return ["--tools", "Bash", "--allowedTools", arm === "plain" ? "Bash(mysql:*)" : `Bash(mysql-axi:*) Bash(${binPath}:*)`];
+  return ["--tools", "Bash", "--allowedTools", arm === "plain" ? "Bash(mysql:*)" : `Bash(mariadb-axi:*) Bash(${binPath}:*)`];
 }
 
-/** An empty project, or for axi_skill one with the skill and mysql-axi installed, as `npm i -D mysql-axi` plus the skill would leave it. */
+/** An empty project, or for axi_skill one with the skill and mariadb-axi installed, as `npm i -D mariadb-axi` plus the skill would leave it. */
 function projectDir(arm: Arm): string {
-  const cwd = mkdtempSync(join(tmpdir(), "mysql-axi-tokens-cwd-"));
+  const cwd = mkdtempSync(join(tmpdir(), "mariadb-axi-tokens-cwd-"));
   if (arm !== "axi_skill") return cwd;
-  const pkg = join(root, "packages/mysql-axi");
-  mkdirSync(join(cwd, ".claude/skills/mysql-axi"), { recursive: true });
-  writeFileSync(join(cwd, ".claude/skills/mysql-axi/SKILL.md"), readFileSync(join(pkg, "skills/mysql-axi/SKILL.md")));
-  writeFileSync(join(cwd, "package.json"), `${JSON.stringify({ name: "app", private: true, devDependencies: { "mysql-axi": "*" } })}\n`);
+  const pkg = join(root, "packages/mariadb-axi");
+  mkdirSync(join(cwd, ".claude/skills/mariadb-axi"), { recursive: true });
+  writeFileSync(join(cwd, ".claude/skills/mariadb-axi/SKILL.md"), readFileSync(join(pkg, "skills/mariadb-axi/SKILL.md")));
+  writeFileSync(join(cwd, "package.json"), `${JSON.stringify({ name: "app", private: true, devDependencies: { "mariadb-axi": "*" } })}\n`);
   mkdirSync(join(cwd, "node_modules/.bin"), { recursive: true });
-  symlinkSync(pkg, join(cwd, "node_modules/mysql-axi"));
-  symlinkSync(join(pkg, "dist/mysql-axi.js"), join(cwd, "node_modules/.bin/mysql-axi"));
+  symlinkSync(pkg, join(cwd, "node_modules/mariadb-axi"));
+  symlinkSync(join(pkg, "dist/mariadb-axi.js"), join(cwd, "node_modules/.bin/mariadb-axi"));
   return cwd;
 }
 
@@ -430,20 +430,20 @@ beforeAll(async () => {
     );
   }
 
-  const bin = mkdtempSync(join(tmpdir(), "mysql-axi-tokens-bin-"));
+  const bin = mkdtempSync(join(tmpdir(), "mariadb-axi-tokens-bin-"));
   // A symlink, like an npm global install, so the home view's `bin:` names this path.
-  const entry = join(root, "packages/mysql-axi/dist/mysql-axi.js");
+  const entry = join(root, "packages/mariadb-axi/dist/mariadb-axi.js");
   chmodSync(entry, 0o755);
-  symlinkSync(entry, join(bin, "mysql-axi"));
-  binPath = join(bin, "mysql-axi");
+  symlinkSync(entry, join(bin, "mariadb-axi"));
+  binPath = join(bin, "mariadb-axi");
   mkdirSync(runsDir, { recursive: true });
 
   // Both connections must work before any tokens are spent.
   const plain = spawnSync("mysql", ["-h", "127.0.0.1", "-P", String(serverPort()), "-u", USER, DB, "-e", "SELECT COUNT(*) FROM orders"], { env: envFor("plain", bin), encoding: "utf-8" });
   if (plain.status !== 0) throw new Error(`plain mysql client cannot connect: ${plain.stderr}`);
-  const axi = spawnSync("mysql-axi", ["query", "SELECT COUNT(*) AS n FROM orders"], { env: envFor("axi", bin), encoding: "utf-8" });
-  if (axi.status !== 0) throw new Error(`mysql-axi cannot connect (run pnpm run build first): ${axi.stdout}${axi.stderr}`);
-  homeView = spawnSync("mysql-axi", ["context"], { env: envFor("axi", bin), encoding: "utf-8" }).stdout;
+  const axi = spawnSync("mariadb-axi", ["query", "SELECT COUNT(*) AS n FROM orders"], { env: envFor("axi", bin), encoding: "utf-8" });
+  if (axi.status !== 0) throw new Error(`mariadb-axi cannot connect (run pnpm run build first): ${axi.stdout}${axi.stderr}`);
+  homeView = spawnSync("mariadb-axi", ["context"], { env: envFor("axi", bin), encoding: "utf-8" }).stdout;
   if (ARMS.includes("mcp")) {
     // Fills the npx cache so the first agent does not wait on a download; the server exits when stdin closes.
     const warm = spawnSync("npx", ["-y", MCP_PACKAGE], { input: "", encoding: "utf-8", timeout: 180_000, env: { ...process.env, MYSQL_HOST: "127.0.0.1", MYSQL_USER: USER } });
@@ -454,7 +454,7 @@ beforeAll(async () => {
     claude: spawnSync("claude", ["--version"], { encoding: "utf-8" }).stdout.trim(),
     mysqlServer: String(await scalar("SELECT VERSION()")),
     mysqlClient: spawnSync("mysql", ["--version"], { encoding: "utf-8" }).stdout.trim(),
-    mysqlAxi: `${JSON.parse(readFileSync(join(root, "packages/mysql-axi/package.json"), "utf-8")).version} (${git("rev-parse", "--short", "HEAD")}${git("status", "--porcelain") ? " + local changes" : ""})`,
+    mysqlAxi: `${JSON.parse(readFileSync(join(root, "packages/mariadb-axi/package.json"), "utf-8")).version} (${git("rev-parse", "--short", "HEAD")}${git("status", "--porcelain") ? " + local changes" : ""})`,
     maxTurns: MAX_TURNS,
     concurrency: CONCURRENCY,
     prompts: Object.fromEntries(ARMS.map((arm) => [arm, prompt(arm, { id: "<task>", prompt: "<task prompt>", check: () => true })])),
@@ -496,7 +496,7 @@ afterAll(() => {
   writeFileSync(join(runsDir, "table.md"), `${renderTable(results)}\n`);
 });
 
-// Accuracy results are measurements, not pass/fail; efficiency tasks must be solvable with mysql-axi.
+// Accuracy results are measurements, not pass/fail; efficiency tasks must be solvable with mariadb-axi.
 // This test always runs: with every test skipped vitest would skip beforeAll too.
 describe("runs", () => {
   it("recorded a result for every task, arm and run", () => {
@@ -504,7 +504,7 @@ describe("runs", () => {
   });
 });
 
-describe.runIf(SUITE === "efficiency" && ARMS.some((arm) => arm === "axi" || arm === "axi_home"))("token usage: plain mysql client vs mysql-axi", () => {
+describe.runIf(SUITE === "efficiency" && ARMS.some((arm) => arm === "axi" || arm === "axi_home"))("token usage: plain mysql client vs mariadb-axi", () => {
   it.each(TASKS.flatMap((t) => (["axi", "axi_home"] as const).filter((arm) => ARMS.includes(arm)).map((arm) => [t.id, arm] as const)))("%s: the %s arm answers correctly in most runs", (id, arm) => {
     const rs = runs.filter((r) => r.task === id && r.arm === arm);
     expect(rs.filter((r) => r.correct).length, JSON.stringify(rs.map((r) => r.answer))).toBeGreaterThan(RUNS / 2);

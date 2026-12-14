@@ -1,10 +1,10 @@
 import { bool, enumFlag, expectPositionals, flag, intFlag, parseArgs, parseFields, type ParsedArgs } from "../args.js";
-import { records, rowsBlock, truncationHelp } from "../cells.js";
+import { columnDefault, records, rowsBlock, truncationHelp } from "../cells.js";
 import { withSession, type RowsOutcome, type Session } from "../connection.js";
 import { AxiError, axiError, usageError } from "../errors.js";
 import { block, fenced, helpBlock, humanBytes, out, type Obj } from "../render.js";
 import { redactSecrets } from "../secrets.js";
-import { assertReadOnly, hintTimeoutMs, mainVerb, quoteIdent, SET_VAR_ALLOWED_NAMES, statements, tokenize, type Token } from "../sql.js";
+import { assertReadOnly, mainVerb, quoteIdent, statements, tokenize, type Token } from "../sql.js";
 import type { Target } from "../target.js";
 import { tool } from "../tool.js";
 import {
@@ -29,19 +29,11 @@ const MAX_LIST = 10_000;
 const n = (value: unknown): number => (value === null || value === undefined ? 0 : Number(value));
 
 /** Every read command goes through here: read-only session, server-side time cap. */
-async function read<T>(target: Target, parsed: ParsedArgs, fn: (s: Session) => Promise<T>, freshStats = false, sql?: string): Promise<T> {
+async function read<T>(target: Target, parsed: ParsedArgs, fn: (s: Session) => Promise<T>): Promise<T> {
   try {
-    return await withSession(target, { readOnly: true, timeoutMs: timeoutMs(parsed), freshStats }, fn);
+    return await withSession(target, { readOnly: true, timeoutMs: timeoutMs(parsed) }, fn);
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== "TIMEOUT") throw error;
-    // MySQL reports both caps as error 3024; a hint below --timeout is the one that fired.
-    const hint = sql === undefined ? undefined : hintTimeoutMs(sql);
-    if (hint !== undefined && hint < timeoutMs(parsed)) {
-      throw new AxiError(`query stopped by its own MAX_EXECUTION_TIME(${hint}) hint`, "TIMEOUT", [
-        "Raise or drop the hint to let it run longer (up to --timeout)",
-        `Check the plan with \`${followUp(parsed, 'explain "<select>"')}\``,
-      ]);
-    }
     throw new AxiError(error.message, error.code, [`Check the plan with \`${followUp(parsed, 'explain "<select>"')}\` and narrow the query to an indexed WHERE`, ...error.suggestions]);
   }
 }
@@ -51,6 +43,11 @@ function showing(parsed: ParsedArgs, limit: number, total: number): string {
   const next = Math.min(total, MAX_LIST);
   if (next <= limit) return `Showing ${limit} of ${total}`;
   return `Showing ${limit} of ${total} - ${rerunHint(parsed, { "--limit": String(next) }, next === total ? "to list all" : "for more")}`;
+}
+
+/** information_schema.TABLES.TABLE_TYPE as a kind; SYSTEM VERSIONED tables are tables. */
+function kindOf(type: unknown): "table" | "view" | "sequence" {
+  return type === "VIEW" ? "view" : type === "SEQUENCE" ? "sequence" : "table";
 }
 
 function closeNames(input: string, names: readonly string[]): string[] {
@@ -84,7 +81,6 @@ export async function databasesCommand(args: string[]): Promise<string> {
          FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
          GROUP BY s.SCHEMA_NAME ORDER BY s.SCHEMA_NAME`,
       ),
-    true,
   );
   const all = bool(parsed, "--all");
   const shown = rows.filter((r) => all || !SYSTEM_SCHEMAS.has(r.name));
@@ -138,7 +134,6 @@ export async function tablesCommand(args: string[]): Promise<string> {
       const exists = rows.length > 0 || (await s.all("SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", [database])).length > 0;
       return { rows, exists };
     },
-    true,
   );
   if (!exists) throw axiError(`database '${database}' not found`, "NOT_FOUND", [`Run \`${followUp(parsed, "databases", { database: false })}\``]);
 
@@ -159,8 +154,9 @@ export async function tablesCommand(args: string[]): Promise<string> {
     auto_increment: (r) => (r["auto_increment"] === null || r["auto_increment"] === undefined ? null : n(r["auto_increment"])),
   };
   const list = sorted.slice(0, limit).map((r) => {
-    const view = r["type"] === "VIEW";
-    const row: Obj = { name: r["name"], kind: view ? "view" : "table", rows_est: view ? null : n(r["rows_est"]), size: view ? null : humanBytes(size(r)) };
+    const kind = kindOf(r["type"]);
+    const view = kind === "view";
+    const row: Obj = { name: r["name"], kind, rows_est: view ? null : n(r["rows_est"]), size: view ? null : humanBytes(size(r)) };
     for (const field of fields) row[field] = extras[field as (typeof TABLE_FIELDS)[number]](r);
     return row;
   });
@@ -216,11 +212,11 @@ export async function findCommand(args: string[]): Promise<string> {
       helpBlock([only ? rerunHint(parsed, { "--database": null }, "to search every database") : `Try a shorter or different part of the name`]),
     );
   }
-  const view = (r: Obj) => r["type"] === "VIEW";
+  const view = (r: Obj) => kindOf(r["type"]) === "view";
   const more = (rows: Obj[], what: string) => (rows.length > limit ? [`More than ${limit} ${what} match - use a longer text, -d <database> or raise --limit`] : []);
   return out(
     tables.length > 0 &&
-      block({ tables: tables.slice(0, limit).map((r) => ({ database: r["db"], name: r["name"], kind: view(r) ? "view" : "table", rows_est: view(r) ? null : n(r["rows_est"]) })) }),
+      block({ tables: tables.slice(0, limit).map((r) => ({ database: r["db"], name: r["name"], kind: kindOf(r["type"]), rows_est: view(r) ? null : n(r["rows_est"]) })) }),
     columns.length > 0 && block({ columns: columns.slice(0, limit).map((r) => ({ table: `${String(r["db"])}.${String(r["tbl"])}`, name: r["name"], type: r["type"] })) }),
     helpBlock([...more(tables, "tables"), ...more(columns, "columns"), `Run \`${followUp(parsed, "describe <database>.<table>")}\` for its columns and indexes`]),
   );
@@ -282,7 +278,7 @@ async function describeIn(s: Session, database: string, table: string) {
     [database, table],
   );
   const indexes = await s.all<Obj>(
-    `SELECT INDEX_NAME AS name, GROUP_CONCAT(COALESCE(COLUMN_NAME, CONCAT('(', EXPRESSION, ')')) ORDER BY SEQ_IN_INDEX SEPARATOR ';') AS cols, MAX(NON_UNIQUE) AS non_unique
+    `SELECT INDEX_NAME AS name, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ';') AS cols, MAX(NON_UNIQUE) AS non_unique
      FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
      GROUP BY INDEX_NAME ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME`,
     [database, table],
@@ -301,7 +297,7 @@ async function describeIn(s: Session, database: string, table: string) {
   const checks = await s.all<Obj>(
     `SELECT c.CONSTRAINT_NAME AS name, c.CHECK_CLAUSE AS clause
      FROM information_schema.TABLE_CONSTRAINTS t
-     JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
+     JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
      WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.CONSTRAINT_TYPE = 'CHECK' ORDER BY c.CONSTRAINT_NAME`,
     [database, table],
   );
@@ -329,11 +325,12 @@ function describeSections(parsed: ParsedArgs, database: string, table: string, r
     return { table: { name, status: "not found", hint: hints[0]! } };
   }
   const { info, columns, indexes, outgoing, incoming, checks, triggers } = result;
-  const view = info["type"] === "VIEW";
+  const kind = kindOf(info["type"]);
+  const view = kind === "view";
   // Defaults (a table, InnoDB) are left out; column collations are shown when they drift.
   const header: Obj = { name };
-  if (view) header["kind"] = "view";
-  else {
+  if (kind !== "table") header["kind"] = kind;
+  if (!view) {
     if (info["engine"] !== "InnoDB") header["engine"] = info["engine"];
     Object.assign(header, { rows_est: n(info["rows_est"]), size: humanBytes(n(info["bytes"])) });
   }
@@ -348,7 +345,7 @@ function describeSections(parsed: ParsedArgs, database: string, table: string, r
     type: c["type"],
     nullable: c["nullable"] === "YES",
     key: c["k"] || null,
-    default: c["def"] ?? null,
+    default: columnDefault(c["def"]),
     extra: c["extra"] || null,
     ...(withGenerated ? { generated: c["gen"] || null } : {}),
     ...(withCollation ? { collation: drifted(c) } : {}),
@@ -400,8 +397,8 @@ export async function sampleCommand(args: string[]): Promise<string> {
 // --- query ---
 
 export const queryHelp = (): string => `usage: ${tool().name} query "<sql>" [flags]
-Runs ONE read statement: SELECT, WITH ... SELECT, SHOW, DESC, EXPLAIN or TABLE. \`${tool().name} "<sql>"\` is short for this.
-It runs in a read-only session and transaction; INTO, FOR UPDATE/SHARE, LOCK, SLEEP, GET_LOCK, LOAD_FILE, executable comments and the RESOURCE_GROUP hint are refused. Optimizer hints run; SET_VAR takes only ${SET_VAR_ALLOWED_NAMES.join(", ")} (group_concat_max_len up to 1048576), and MAX_EXECUTION_TIME may only lower --timeout.
+Runs ONE read statement: SELECT, WITH ... SELECT, VALUES, SHOW, DESC or EXPLAIN. \`${tool().name} "<sql>"\` is short for this.
+It runs in a read-only session and transaction; INTO, FOR UPDATE/SHARE, LOCK, SLEEP, GET_LOCK, LOAD_FILE, NEXTVAL/SETVAL, executable comments (/*! */ and /*M! */), SET STATEMENT and ANALYZE are refused. Optimizer hints (/*+ */) are plain comments on MariaDB.
 elapsed_ms is printed when a query takes 1 s or more.
 flags:
   ${CONNECTION_FLAGS_HELP}, --limit <n> (rows; default 50; max ${MAX_ROWS}), --full (no 200-char cell truncation), --file <path> (SQL from a file; - reads stdin), --timeout <seconds> (default 30)
@@ -422,9 +419,9 @@ export async function queryCommand(args: string[]): Promise<string> {
   const sql = sqlInput(parsed, `${command} "<sql>"`);
   const limit = intFlag(parsed, "--limit", 50, { min: 1, max: MAX_ROWS });
   const write = tool().writeCommand;
-  assertReadOnly(sql, { maxExecutionMs: timeoutMs(parsed), ...(write ? { writeHint: `Writes go through \`${followUp(parsed, write)}\`` } : {}) });
+  assertReadOnly(sql, write ? { writeHint: `Writes go through \`${followUp(parsed, write)}\`` } : {});
   const target = await targetFrom(parsed);
-  const outcome = await read(target, parsed, (s) => s.run(sql, limit, [], MAX_ROWS), false, sql);
+  const outcome = await read(target, parsed, (s) => s.run(sql, limit, [], MAX_ROWS));
   if (outcome.kind !== "rows") return block({ result: "ok - no rows", elapsed_ms: outcome.elapsedMs });
   const raw = rawTextColumns(statements(tokenize(sql).tokens)[0] ?? [], outcome);
   // Fences for one row only: several (SHOW ENGINE INNODB MUTEX) would repeat their keys.
@@ -458,39 +455,35 @@ function rawTextOutput(outcome: RowsOutcome, raw: Set<number>, full: boolean): s
 // --- explain ---
 
 export const explainHelp = (): string => `usage: ${tool().name} explain "<select>" [flags]
-The optimizer plan of a read query (EXPLAIN FORMAT=TREE). --analyze runs the query read-only and adds actual rows and times.
+The optimizer plan of a read query. traditional (default): one row per table with type, key and rows. json: EXPLAIN FORMAT=JSON with costs and conditions.
+--analyze runs the query read-only and time-capped (ANALYZE) and adds the actual rows (r_rows, r_filtered); with --format json also the times.
 flags:
-  ${CONNECTION_FLAGS_HELP}, --format tree|traditional (default tree), --analyze, --file <path>, --timeout <seconds>
+  ${CONNECTION_FLAGS_HELP}, --format traditional|json (default traditional), --analyze, --file <path>, --timeout <seconds>
 examples:
   ${tool().name} explain "SELECT id, total FROM orders WHERE status = 'paid' AND created_at >= '2026-10-01'"
-  ${tool().name} explain --format traditional "SELECT id, total FROM orders WHERE status = 'paid'"
+  ${tool().name} explain --format json "SELECT id, total FROM orders WHERE status = 'paid'"
   ${tool().name} explain --analyze "SELECT COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id"
+  ${tool().name} explain --analyze --format json "SELECT COUNT(*) FROM orders WHERE status = 'paid'"
 `;
 
 export async function explainCommand(args: string[]): Promise<string> {
   const command = `${tool().name} explain`;
   const parsed = parseArgs(args, [...CONNECTION_FLAGS, TIMEOUT_FLAG, { name: "--format" }, { name: "--file" }, { name: "--analyze", boolean: true }], command);
   const sql = sqlInput(parsed, `${command} "<select>"`);
-  const format = enumFlag(parsed, "--format", ["tree", "traditional"] as const, "tree");
+  const format = enumFlag(parsed, "--format", ["traditional", "json"] as const, "traditional");
   const analyze = bool(parsed, "--analyze");
-  if (analyze && format !== "tree") throw usageError("--analyze prints a tree - drop --format traditional");
-  assertReadOnly(sql, { maxExecutionMs: timeoutMs(parsed) });
+  assertReadOnly(sql);
   const verb = mainVerb(statements(tokenize(sql).tokens)[0] ?? []);
-  if (verb !== "select" && verb !== "table") {
-    throw usageError("explain takes a SELECT (or WITH ... SELECT / TABLE) query", ["Pass the query without the EXPLAIN keyword"]);
+  if (verb !== "select" && verb !== "values") {
+    throw usageError("explain takes a SELECT (or WITH ... SELECT / VALUES) query", ["Pass the query without the EXPLAIN keyword"]);
   }
   const target = await targetFrom(parsed);
-  // ANALYZE runs the SELECT, still inside the read-only transaction and --timeout.
-  const prefix = analyze ? "EXPLAIN ANALYZE" : `EXPLAIN FORMAT=${format.toUpperCase()}`;
-  const outcome = await read(target, parsed, (s) => s.run(`${prefix} ${sql}`, MAX_ROWS), false, sql);
+  // ANALYZE runs the SELECT, still inside the read-only transaction and --timeout (error 1969 when it runs over).
+  const prefix = `${analyze ? "ANALYZE" : "EXPLAIN"}${format === "json" ? " FORMAT=JSON" : ""}`;
+  const outcome = await read(target, parsed, (s) => s.run(`${prefix} ${sql}`, MAX_ROWS));
   if (outcome.kind !== "rows") throw axiError("the server returned no plan", "UNKNOWN");
-  const plan = fenced("plan", outcome.rows.map((r) => String(r[0])).join("\n"));
-  // The server cuts ANALYZE off at max_execution_time and still returns a plan.
-  if (analyze && outcome.elapsedMs >= timeoutMs(parsed) * 0.95) {
-    return out(plan, helpBlock([`Stopped at the ${timeoutMs(parsed) / 1000}s --timeout - actual rows and times are partial`]));
-  }
-  if (format === "tree") return plan;
-  // key_len, rows and filtered arrive as text.
+  if (format === "json") return fenced("plan", outcome.rows.map((r) => String(r[0])).join("\n"));
+  // key_len, rows, r_rows, filtered and r_filtered arrive as text.
   const numeric = outcome.rows.map((row) => row.map((v) => (typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v)));
   return rowsBlock({ ...outcome, rows: numeric }, true, MAX_ROWS);
 }

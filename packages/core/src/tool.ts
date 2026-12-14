@@ -6,7 +6,7 @@ export interface Tool {
   mode: "read-only" | "read-write";
   /** First lines of the home view and the session context: what this tool can and cannot do. */
   banner: Record<string, string>;
-  /** Env var prefix, e.g. MYSQL_AXI -> MYSQL_AXI_URL. */
+  /** Env var prefix, e.g. MARIADB_AXI -> MARIADB_AXI_URL. */
   envPrefix: string;
   /** Vetoes a target before any connection (the write tool's loopback rule). */
   checkTarget?: (target: Target) => Promise<Target>;

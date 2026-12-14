@@ -21,8 +21,9 @@ describe("query", () => {
     fake.responder = answer({ "SELECT id": { columns: ["id", "total"], types: [3, 246], rows: [[1, "9.90"], [2, "15.00"]] } });
     const { stdout, exitCode } = await ro("query", "SELECT id, total FROM orders");
     expect(exitCode).toBe(0);
-    expect(sqls()).toEqual(["SET SESSION transaction_read_only = ON, SESSION max_execution_time = ?", "START TRANSACTION READ ONLY", "SELECT id, total FROM orders"]);
-    expect(fake.calls[0]!.values).toEqual([30_000]);
+    expect(sqls()).toEqual(["SET SESSION tx_read_only = ON, SESSION max_statement_time = ?", "START TRANSACTION READ ONLY", "SELECT id, total FROM orders"]);
+    // max_statement_time is in seconds.
+    expect(fake.calls[0]!.values).toEqual([30]);
     expect(fake.connections[0]!.options).toMatchObject({ multipleStatements: false, user: "agent", password: "s3cret", database: "shop" });
     expect(stdout).toContain("result[2]{id,total}:\n  1,9.9\n  2,15");
     expect(fake.connections[0]!.ended).toBe(true);
@@ -39,7 +40,7 @@ describe("query", () => {
     fake.responder = answer({ SELECT: { columns: ["id"], rows: [[1], [2], [3], [4]] } });
     const { stdout } = await ro("query", "SELECT id FROM orders", "--limit", "2");
     expect(stdout).toContain("rows: 2 of 4 shown");
-    expect(stdout).toContain("Run `mysql-axi query 'SELECT id FROM orders' --limit 4` to see all rows, or narrow with WHERE");
+    expect(stdout).toContain("Run `mariadb-axi query 'SELECT id FROM orders' --limit 4` to see all rows, or narrow with WHERE");
     expect(stdout).toContain("result[2]{id}:\n  1\n  2\n");
   });
 
@@ -62,22 +63,64 @@ describe("query", () => {
   it("honours --timeout and -d", async () => {
     fake.responder = answer({ SELECT: { columns: ["n"], rows: [[1]] } });
     await ro("query", "SELECT 1 AS n", "--timeout", "5", "-d", "other");
-    expect(fake.calls[0]!.values).toEqual([5000]);
+    expect(fake.calls[0]!.values).toEqual([5]);
     expect(fake.connections[0]!.options["database"]).toBe("other");
   });
 
   it("maps a server timeout to TIMEOUT", async () => {
-    fake.responder = answer({ SELECT: { error: { errno: 3024, sqlMessage: "Query execution was interrupted" } } });
+    fake.responder = answer({ SELECT: { error: { errno: 1969, sqlMessage: "Query execution was interrupted (max_statement_time exceeded)" } } });
     const { stdout, exitCode } = await ro("query", "SELECT 1");
     expect(exitCode).toBe(1);
-    expect(stdout).toContain("code: TIMEOUT");
+    expect(stdout).toContain("error: query exceeded the time limit\ncode: TIMEOUT");
+    expect(stdout).toContain("Raise --timeout <seconds> only on a database you own");
   });
 
-  it("blames the statement's own MAX_EXECUTION_TIME hint when it is below --timeout", async () => {
-    fake.responder = answer({ SELECT: { error: { errno: 3024, sqlMessage: "Query execution was interrupted" } } });
-    const { stdout } = await ro("query", "SELECT /*+ MAX_EXECUTION_TIME(20) */ 1");
-    expect(stdout).toContain("stopped by its own MAX_EXECUTION_TIME(20) hint");
-    expect(stdout).not.toContain("Raise --timeout");
+  it("checks the server version before setting up the session", async () => {
+    fake.responder = answer({ SELECT: { columns: ["1"], rows: [[1]] } });
+    expect((await ro("query", "SELECT 1")).exitCode).toBe(0);
+    expect(fake.versionChecks).toBe(1);
+  });
+
+  it("strips the sql_mode flags that change lexing from read sessions only", async () => {
+    fake.sqlMode = "MSSQL,ANSI_QUOTES,NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES";
+    fake.responder = answer({ SELECT: { columns: ["1"], rows: [[1]] }, UPDATE: { ok: { affectedRows: 1, info: "Rows matched: 1  Changed: 1  Warnings: 0" } } });
+    expect((await ro("query", "SELECT 1")).exitCode).toBe(0);
+    expect(fake.calls[0]).toEqual({ sql: "SET SESSION tx_read_only = ON, SESSION sql_mode = ?, SESSION max_statement_time = ?", values: ["STRICT_TRANS_TABLES", 30] });
+    fake.calls = [];
+    expect((await rw("exec", "UPDATE orders SET status = 'paid' WHERE id = 1")).exitCode).toBe(0);
+    expect(sqls().some((sql) => sql.includes("sql_mode"))).toBe(false);
+  });
+
+  it("leaves a sql_mode without lexing flags alone", async () => {
+    fake.sqlMode = "ONLY_FULL_GROUP_BY,PIPES_AS_CONCAT";
+    fake.responder = answer({ SELECT: { columns: ["1"], rows: [[1]] } });
+    expect((await ro("query", "SELECT 1")).exitCode).toBe(0);
+    expect(sqls()[0]).toBe("SET SESSION tx_read_only = ON, SESSION max_statement_time = ?");
+  });
+
+  it("refuses MySQL before setting up the session", async () => {
+    fake.serverVersion = "5.7.44";
+    const { stdout, exitCode } = await ro("query", "SELECT 1");
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain("error: the server is 5.7.44 - mariadb-axi supports MariaDB 10.11 to 11.x\ncode: SQL_ERROR");
+    expect(stdout).toContain("For MySQL use mysql-axi");
+    expect(fake.calls).toEqual([]);
+    expect(fake.connections[0]!.destroyed).toBe(true);
+  });
+
+  it.each(["10.6.21-MariaDB", "10.1.48-MariaDB-0+deb9u2", "12.0.2-MariaDB", "12.1.1-MariaDB-ubu2404"])("refuses MariaDB %s, outside 10.11 to 11.x", async (version) => {
+    fake.serverVersion = version;
+    const { stdout, exitCode } = await rw("query", "SELECT 1");
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain(`error: the server is ${version} - mariadb-rw-axi supports MariaDB 10.11 to 11.x`);
+    expect(stdout).not.toContain("mysql-axi");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each(["10.11.20-MariaDB", "11.4.5-MariaDB-ubu2404", "11.8.3-MariaDB"])("accepts MariaDB %s", async (version) => {
+    fake.serverVersion = version;
+    fake.responder = answer({ SELECT: { columns: ["1"], rows: [[1]] } });
+    expect((await ro("query", "SELECT 1")).exitCode).toBe(0);
   });
 
   it("hints at renamed flags", async () => {
@@ -106,7 +149,7 @@ describe("bare SQL", () => {
   it("points writes in the write tool to exec", async () => {
     const { stdout, exitCode } = await rw("UPDATE orders SET status = 'paid' WHERE id = 1");
     expect(exitCode).toBe(2);
-    expect(stdout).toContain("mysql-rw-axi exec");
+    expect(stdout).toContain("mariadb-rw-axi exec");
     expect(fake.connections).toHaveLength(0);
   });
 
@@ -131,7 +174,7 @@ describe("flag placement", () => {
   });
 
   it("takes -p for --profile", async () => {
-    delete process.env["MYSQL_AXI_URL"];
+    delete process.env["MARIADB_AXI_URL"];
     const { stdout, exitCode } = await ro("query", "SELECT 1", "-p", "nope");
     expect(exitCode).not.toBe(0);
     expect(stdout).not.toContain("unknown flag");
@@ -143,7 +186,7 @@ describe("hints carry the invocation", () => {
   // -p wins over the *_URL connection of the test env.
   beforeEach(() => {
     const config = { profiles: { staging: { host: "127.0.0.1", port: 3306, user: "agent", password: false } } };
-    for (const prefix of ["MYSQL_AXI", "MYSQL_RW_AXI"]) writeFileSync(join(process.env[`${prefix}_CONFIG_DIR`]!, "config.json"), JSON.stringify(config));
+    for (const prefix of ["MARIADB_AXI", "MARIADB_RW_AXI"]) writeFileSync(join(process.env[`${prefix}_CONFIG_DIR`]!, "config.json"), JSON.stringify(config));
   });
   const help = (stdout: string) => stdout.slice(stdout.indexOf("help["));
 
@@ -153,86 +196,91 @@ describe("hints carry the invocation", () => {
       "SELECT TABLE_NAME AS name, TABLE_TYPE": { columns: ["name", "type", "rows_est", "data", "idx"], rows: [["orders", "BASE TABLE", 1, 0, 0], ["customers", "BASE TABLE", 1, 0, 0]] },
     });
     expect(help((await ro("databases", "-p", "staging", "--limit", "1")).stdout)).toBe(
-      "help[2]:\n  - Showing 1 of 2 - Run `mysql-axi databases -p staging --limit 2` to list all\n  - Run `mysql-axi tables -d <database> -p staging` to list its tables\n",
+      "help[2]:\n  - Showing 1 of 2 - Run `mariadb-axi databases -p staging --limit 2` to list all\n  - Run `mariadb-axi tables -d <database> -p staging` to list its tables\n",
     );
     expect(help((await ro("-p", "staging", "tables", "-d", "shop", "--limit=1")).stdout)).toBe(
-      "help[2]:\n  - Showing 1 of 2 - Run `mysql-axi tables -d shop --limit 2 -p staging` to list all\n  - Run `mysql-axi describe <table> -p staging -d shop` for columns; indexes and foreign keys\n",
+      "help[2]:\n  - Showing 1 of 2 - Run `mariadb-axi tables -d shop --limit 2 -p staging` to list all\n  - Run `mariadb-axi describe <table> -p staging -d shop` for columns; indexes and foreign keys\n",
     );
   });
 
   it("errors name the same connection", async () => {
-    expect((await ro("tables", "-p", "staging")).stdout).toContain("(`mysql-axi databases -p staging` lists them)");
+    expect((await ro("tables", "-p", "staging")).stdout).toContain("(`mariadb-axi databases -p staging` lists them)");
     fake.responder = answer({ "SELECT TABLE_NAME AS name, TABLE_TYPE": { columns: ["name"], rows: [] }, "SELECT 1 FROM": { columns: ["1"], rows: [] } });
-    expect((await ro("tables", "-p", "staging", "-d", "nowhere")).stdout).toContain("Run `mysql-axi databases -p staging`");
+    expect((await ro("tables", "-p", "staging", "-d", "nowhere")).stdout).toContain("Run `mariadb-axi databases -p staging`");
     fake.responder = answer({ "SELECT TABLE_TYPE": { columns: ["type"], rows: [] }, "SELECT TABLE_NAME AS name FROM": { columns: ["name"], rows: [] } });
-    expect((await ro("describe", "order items", "-p", "staging", "-d", "shop")).stdout).toContain("Run `mysql-axi find 'order items' -p staging -d shop`");
-    fake.responder = answer({ SELECT: { error: { errno: 3024, sqlMessage: "Query execution was interrupted" } } });
+    expect((await ro("describe", "order items", "-p", "staging", "-d", "shop")).stdout).toContain("Run `mariadb-axi find 'order items' -p staging -d shop`");
+    fake.responder = answer({ SELECT: { error: { errno: 1969, sqlMessage: "Query execution was interrupted (max_statement_time exceeded)" } } });
     expect((await ro("query", "SELECT 1", "-p", "staging", "-d", "shop")).stdout).toContain(
-      'help[2]:\n  - Check the plan with `mysql-axi explain "<select>" -p staging -d shop` and narrow the query to an indexed WHERE\n  - Raise --timeout',
+      'help[2]:\n  - Check the plan with `mariadb-axi explain "<select>" -p staging -d shop` and narrow the query to an indexed WHERE\n  - Raise --timeout',
     );
   });
 
   it("find without a match reruns without -d", async () => {
     fake.responder = answer({ "SELECT TABLE_SCHEMA AS db, TABLE_NAME AS name": { columns: ["db"], rows: [] }, "SELECT TABLE_SCHEMA AS db, TABLE_NAME AS tbl": { columns: ["db"], rows: [] } });
-    expect((await ro("find", "vin", "-p", "staging", "--database=shop")).stdout).toContain("Run `mysql-axi find vin -p staging` to search every database");
+    expect((await ro("find", "vin", "-p", "staging", "--database=shop")).stdout).toContain("Run `mariadb-axi find vin -p staging` to search every database");
   });
 
   it("reruns repeat the SQL quoted for the shell, or the --file it came from", async () => {
     fake.responder = answer({ SELECT: { columns: ["id"], rows: [[1], [2], [3], [4]] } });
     expect((await ro("-p", "staging", "SELECT id FROM orders WHERE status = 'paid'", "--limit", "2")).stdout).toContain(
-      "Run `mysql-axi query 'SELECT id FROM orders WHERE status = '\\''paid'\\''' --limit 4 -p staging` to see all rows",
+      "Run `mariadb-axi query 'SELECT id FROM orders WHERE status = '\\''paid'\\''' --limit 4 -p staging` to see all rows",
     );
-    const file = join(process.env["MYSQL_AXI_CONFIG_DIR"]!, "report.sql");
+    const file = join(process.env["MARIADB_AXI_CONFIG_DIR"]!, "report.sql");
     writeFileSync(file, "SELECT id FROM orders");
-    expect((await ro("query", "--file", file, "--limit", "2")).stdout).toContain(`Run \`mysql-axi query --file ${file} --limit 4\` to see all rows`);
+    expect((await ro("query", "--file", file, "--limit", "2")).stdout).toContain(`Run \`mariadb-axi query --file ${file} --limit 4\` to see all rows`);
     expect((await ro("query", "SELECT id FROM orders WHERE password = 'hunter2'", "--limit", "2")).stdout).toContain("Rerun the same command with --limit 4 to see all rows");
   });
 
-  it("mysql-rw-axi previews give the full command with --confirm", async () => {
+  it("mariadb-rw-axi previews give the full command with --confirm", async () => {
     expect((await rw("exec", "DELETE FROM orders", "-p", "staging", "-d", "shop")).stdout).toContain(
-      "Nothing was run. Run `mysql-rw-axi exec 'DELETE FROM orders' -p staging -d shop --confirm` to execute",
+      "Nothing was run. Run `mariadb-rw-axi exec 'DELETE FROM orders' -p staging -d shop --confirm` to execute",
     );
-    const fix = join(process.env["MYSQL_RW_AXI_CONFIG_DIR"]!, "fix.sql");
+    const fix = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "fix.sql");
     writeFileSync(fix, "TRUNCATE TABLE sessions");
-    expect((await rw("exec", "--file", fix)).stdout).toContain(`Run \`mysql-rw-axi exec --file ${fix} --confirm\` to execute`);
-    expect((await rw("import", fix, "-p", "staging", "-d", "shop")).stdout).toContain(`Run \`mysql-rw-axi import ${fix} -p staging -d shop --confirm\` to import`);
+    expect((await rw("exec", "--file", fix)).stdout).toContain(`Run \`mariadb-rw-axi exec --file ${fix} --confirm\` to execute`);
+    expect((await rw("import", fix, "-p", "staging", "-d", "shop")).stdout).toContain(`Run \`mariadb-rw-axi import ${fix} -p staging -d shop --confirm\` to import`);
     fake.responder = answer({ "SELECT COUNT": { columns: ["tables", "bytes"], rows: [[3, 49152]] } });
-    expect((await rw("db", "drop", "shop_test", "-p", "staging")).stdout).toContain("Run `mysql-rw-axi db drop shop_test -p staging --confirm` to drop it");
+    expect((await rw("db", "drop", "shop_test", "-p", "staging")).stdout).toContain("Run `mariadb-rw-axi db drop shop_test -p staging --confirm` to drop it");
   });
 
-  it("mysql-rw-axi suggestions keep -p and -d", async () => {
-    expect((await rw("query", "DELETE FROM orders", "-p", "staging", "-d", "shop")).stdout).toContain('Writes go through `mysql-rw-axi exec "<sql>" -p staging -d shop`');
+  it("mariadb-rw-axi suggestions keep -p and -d", async () => {
+    expect((await rw("query", "DELETE FROM orders", "-p", "staging", "-d", "shop")).stdout).toContain('Writes go through `mariadb-rw-axi exec "<sql>" -p staging -d shop`');
     expect((await rw("exec", "DELETE FROM a WHERE id = 1; DELETE FROM b WHERE id = 1", "-p", "staging", "-d", "shop")).stdout).toContain(
-      "Run a multi-statement script with `mysql-rw-axi import <file.sql> -p staging -d shop`",
+      "Run a multi-statement script with `mariadb-rw-axi import <file.sql> -p staging -d shop`",
     );
-    const script = join(process.env["MYSQL_RW_AXI_CONFIG_DIR"]!, "two.sql");
+    const script = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "two.sql");
     writeFileSync(script, "DELETE FROM a WHERE id = 1; DELETE FROM b WHERE id = 1");
-    expect((await rw("exec", "--file", script, "-p", "staging")).stdout).toContain(`Run a multi-statement script with \`mysql-rw-axi import ${script} -p staging\``);
+    expect((await rw("exec", "--file", script, "-p", "staging")).stdout).toContain(`Run a multi-statement script with \`mariadb-rw-axi import ${script} -p staging\``);
     fake.responder = answer({ "SELECT 1 FROM": { columns: ["1"], rows: [] }, CREATE: { ok: {} } });
-    expect((await rw("db", "create", "shop_test", "-p", "staging")).stdout).toContain("Run `mysql-rw-axi import <file.sql> -d shop_test -p staging` to load a dump");
+    expect((await rw("db", "create", "shop_test", "-p", "staging")).stdout).toContain("Run `mariadb-rw-axi import <file.sql> -d shop_test -p staging` to load a dump");
   });
 
   it("an import that switches databases names both reruns", async () => {
-    const dump = join(process.env["MYSQL_RW_AXI_CONFIG_DIR"]!, "blog.sql");
+    const dump = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "blog.sql");
     writeFileSync(dump, "CREATE DATABASE IF NOT EXISTS blog;\nUSE blog;\nCREATE TABLE posts (id INT);\n");
     const { stdout, exitCode } = await rw("import", dump, "-p", "staging", "-d", "blog_copy", "--confirm");
     expect(exitCode).toBe(2);
-    expect(stdout).toContain(`Run \`mysql-rw-axi import ${dump} -p staging -d blog_copy --confirm --skip-use\` to load everything into 'blog_copy'`);
-    expect(stdout).toContain(`Run \`mysql-rw-axi import ${dump} -p staging -d blog_copy --confirm --follow-use\` to write to blog as the script says`);
+    expect(stdout).toContain(`Run \`mariadb-rw-axi import ${dump} -p staging -d blog_copy --confirm --skip-use\` to load everything into 'blog_copy'`);
+    expect(stdout).toContain(`Run \`mariadb-rw-axi import ${dump} -p staging -d blog_copy --confirm --follow-use\` to write to blog as the script says`);
   });
 
   it("login hints use the new profile", async () => {
-    fake.responder = answer({ "SELECT VERSION()": { columns: ["version", "user"], rows: [["8.0.46", "root@%"]] }, "SELECT 1 FROM": { columns: ["1"], rows: [] } });
+    fake.responder = answer({ "SELECT VERSION()": { columns: ["version", "user"], rows: [["10.11.20-MariaDB-ubu2204", "root@%"]] }, "SELECT 1 FROM": { columns: ["1"], rows: [] } });
     const { stdout } = await rw("auth", "login", "--profile", "dev", "--user", "root", "--no-password", "-d", "shop_test");
     expect(help(stdout)).toBe(
-      "help[3]:\n  - Database 'shop_test' does not exist yet - create it with `mysql-rw-axi db create shop_test -p dev`\n  - Run `mysql-rw-axi doctor -p dev` to check the account's grants\n  - Run `mysql-rw-axi` for an overview\n",
+      "help[3]:\n  - Database 'shop_test' does not exist yet - create it with `mariadb-rw-axi db create shop_test -p dev`\n  - Run `mariadb-rw-axi doctor -p dev` to check the account's grants\n  - Run `mariadb-rw-axi` for an overview\n",
     );
   });
 });
 
+const json = async (run: typeof ro, ...argv: string[]) => {
+  const { stdout, exitCode } = await run(...argv, "--json");
+  return { value: JSON.parse(stdout) as Record<string, any>, exitCode };
+};
+
 describe("schema commands", () => {
   it("requires a database before connecting", async () => {
-    process.env["MYSQL_AXI_URL"] = "mysql://agent@127.0.0.1:3306";
+    process.env["MARIADB_AXI_URL"] = "mariadb://agent@127.0.0.1:3306";
     const { stdout, exitCode } = await ro("tables");
     expect(exitCode).toBe(2);
     expect(stdout).toContain("no database selected");
@@ -244,14 +292,21 @@ describe("schema commands", () => {
       "SET ": { ok: {} },
       "SELECT TABLE_NAME AS name, TABLE_TYPE": {
         columns: ["name", "type", "rows_est", "data", "idx"],
-        rows: [["orders", "BASE TABLE", 1200, 2_000_000, 500_000], ["customers", "BASE TABLE", 50, 16384, 0], ["order_view", "VIEW", null, null, null]],
+        rows: [
+          ["orders", "BASE TABLE", 1200, 2_000_000, 500_000],
+          ["customers", "BASE TABLE", 50, 16384, 0],
+          ["order_view", "VIEW", null, null, null],
+          ["order_seq", "SEQUENCE", 1, 0, 0],
+        ],
       },
     });
     const { stdout } = await ro("tables", "--sort", "size", "--limit", "1");
-    expect(stdout).toContain("total: 2 tables; 1 views; 2.4 MB");
+    expect(stdout).toContain("total: 3 tables; 1 views; 2.4 MB");
     expect(stdout).toContain("tables[1]{name,kind,rows_est,size}:\n  orders,table,1200,2.4 MB");
-    expect(stdout).toContain("Showing 1 of 3");
-    expect(sqls()[0]).toContain("information_schema_stats_expiry = 0");
+    expect(stdout).toContain("Showing 1 of 4");
+    expect(sqls()[0]).toBe("SET SESSION tx_read_only = ON, SESSION max_statement_time = ?");
+    const byName = await ro("tables");
+    expect(byName.stdout).toContain("  order_seq,sequence,1,0 B\n  order_view,view,null,null\n");
   });
 
   it("describes columns, indexes and both directions of foreign keys", async () => {
@@ -290,12 +345,71 @@ describe("schema commands", () => {
     expect(stdout).toContain("did you mean: orders, order_items");
   });
 
-  it("explains without running and refuses non-SELECT", async () => {
-    fake.responder = answer({ "EXPLAIN FORMAT=TREE": { columns: ["EXPLAIN"], rows: [["-> Index lookup on orders"]] } });
+  const TRADITIONAL = ["id", "select_type", "table", "type", "possible_keys", "key", "key_len", "ref", "rows", "Extra"];
+
+  it("explains without running as a compact table by default and refuses non-SELECT", async () => {
+    fake.responder = answer({ "EXPLAIN SELECT": { columns: TRADITIONAL, rows: [[1, "SIMPLE", "orders", "const", "PRIMARY", "PRIMARY", "4", "const", "1", ""]] } });
     const { stdout } = await ro("explain", "SELECT * FROM orders WHERE id = 1");
-    expect(stdout).toBe("plan:\n---\n-> Index lookup on orders\n---\n");
+    expect(sqls()).toContain("EXPLAIN SELECT * FROM orders WHERE id = 1");
+    expect(stdout).toContain("result[1]{id,select_type,table,type,possible_keys,key,key_len,ref,rows,Extra}:\n  1,SIMPLE,orders,const,PRIMARY,PRIMARY,4,const,1,\"\"");
     const shown = await ro("explain", "SHOW TABLES");
     expect(shown.exitCode).toBe(2);
+    expect(shown.stdout).toContain("explain takes a SELECT (or WITH ... SELECT / VALUES) query");
+  });
+
+  it("explains as JSON with --format json", async () => {
+    const plan = '{\n  "query_block": {\n    "select_id": 1\n  }\n}';
+    fake.responder = answer({ "EXPLAIN FORMAT=JSON SELECT": { columns: ["EXPLAIN"], rows: [[plan]] } });
+    const { stdout } = await ro("explain", "--format", "json", "SELECT * FROM orders WHERE id = 1");
+    expect(sqls()).toContain("EXPLAIN FORMAT=JSON SELECT * FROM orders WHERE id = 1");
+    expect(stdout).toBe(`plan:\n---\n${plan}\n---\n`);
+  });
+
+  it("--analyze runs ANALYZE in the read-only session in both formats", async () => {
+    fake.responder = answer({
+      "ANALYZE FORMAT=JSON SELECT": { columns: ["ANALYZE"], rows: [['{\n  "query_block": {\n    "r_total_time_ms": 0.1\n  }\n}']] },
+      "ANALYZE SELECT": { columns: [...TRADITIONAL.slice(0, 9), "r_rows", "filtered", "r_filtered", "Extra"], rows: [[1, "SIMPLE", "orders", "ALL", null, null, null, null, "3", "3.00", "100.00", "33.33", "Using where"]] },
+    });
+    const { stdout } = await ro("explain", "--analyze", "SELECT COUNT(*) FROM orders WHERE status = 'paid'");
+    expect(sqls().slice(0, 3)).toEqual(["SET SESSION tx_read_only = ON, SESSION max_statement_time = ?", "START TRANSACTION READ ONLY", "ANALYZE SELECT COUNT(*) FROM orders WHERE status = 'paid'"]);
+    expect(stdout).toContain("1,SIMPLE,orders,ALL,null,null,null,null,3,3,100,33.33,Using where");
+    const json = await ro("explain", "--analyze", "--format", "json", "SELECT COUNT(*) FROM orders");
+    expect(sqls()).toContain("ANALYZE FORMAT=JSON SELECT COUNT(*) FROM orders");
+    expect(json.stdout).toContain('plan:\n---\n{\n  "query_block": {\n    "r_total_time_ms": 0.1');
+  });
+
+  it("explain maps a run past --timeout to TIMEOUT", async () => {
+    fake.responder = answer({ ANALYZE: { error: { errno: 1969, sqlMessage: "Query execution was interrupted (max_statement_time exceeded)" } } });
+    const { stdout, exitCode } = await ro("explain", "--analyze", "--timeout", "1", "SELECT COUNT(*) FROM orders");
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain("code: TIMEOUT");
+    expect(fake.calls[0]!.values).toEqual([1]);
+  });
+
+  it("shows MariaDB column defaults as values and sequences by kind", async () => {
+    fake.responder = answer({
+      "SELECT TABLE_TYPE": { columns: ["type", "engine", "rows_est", "bytes", "comment", "collation"], rows: [["SEQUENCE", "InnoDB", 1, 16384, "", null]] },
+      "SELECT COLUMN_NAME": {
+        columns: ["name", "type", "nullable", "k", "def", "extra", "comment"],
+        rows: [
+          ["status", "varchar(20)", "NO", "", "'paid'", "", ""],
+          ["note", "varchar(20)", "YES", "", "NULL", "", ""],
+          ["word", "varchar(20)", "YES", "", "'NULL'", "", ""],
+          ["quote", "varchar(20)", "YES", "", "'it''s'", "", ""],
+          ["created_at", "timestamp", "NO", "", "current_timestamp()", "", ""],
+          ["qty", "int(11)", "NO", "", "0", "", ""],
+        ],
+      },
+      "SELECT INDEX_NAME": { columns: ["name", "cols", "non_unique"], rows: [] },
+      "SELECT k.CONSTRAINT_NAME": { columns: ["name"], rows: [] },
+      "SELECT c.CONSTRAINT_NAME": { columns: ["name"], rows: [] },
+      "SELECT TRIGGER_NAME": { columns: ["name"], rows: [] },
+      "SELECT TABLE_SCHEMA": { columns: ["db"], rows: [] },
+    });
+    const { value } = await json(ro, "describe", "order_seq");
+    expect(value["table"]).toEqual({ name: "shop.order_seq", kind: "sequence", rows_est: 1, size: "16 KB" });
+    expect(value["columns"].map((c: Record<string, unknown>) => c["default"])).toEqual(["paid", null, "NULL", "it's", "current_timestamp()", "0"]);
+    expect(sqls().find((sql) => sql.startsWith("SELECT INDEX_NAME"))).not.toContain("EXPRESSION");
   });
 });
 
@@ -303,10 +417,10 @@ describe("help", () => {
   const ROOT = ["find", "databases", "tables", "describe", "sample", "query", "explain", "doctor", "auth", "setup", "context", "home"];
 
   it.each([
-    ...ROOT.map((command) => ["mysql-axi", command] as const),
-    ...[...ROOT, "exec", "import", "db"].map((command) => ["mysql-rw-axi", command] as const),
+    ...ROOT.map((command) => ["mariadb-axi", command] as const),
+    ...[...ROOT, "exec", "import", "db"].map((command) => ["mariadb-rw-axi", command] as const),
   ])("%s %s --help shows usage and at least two examples", async (cli, command) => {
-    const { stdout, exitCode } = await (cli === "mysql-axi" ? ro : rw)(command, "--help");
+    const { stdout, exitCode } = await (cli === "mariadb-axi" ? ro : rw)(command, "--help");
     expect(exitCode).toBe(0);
     expect(stdout).toMatch(/^usage: /);
     const examples = stdout.split("\nexamples:\n")[1]?.split("\n").filter((line) => line.startsWith(`  ${cli} `)) ?? [];
@@ -315,7 +429,7 @@ describe("help", () => {
 
   it("doctor --help has examples with connection flags", async () => {
     const { stdout } = await ro("doctor", "--help");
-    expect(stdout).toContain("examples:\n  mysql-axi doctor\n  mysql-axi doctor -p dev\n");
+    expect(stdout).toContain("examples:\n  mariadb-axi doctor\n  mariadb-axi doctor -p dev\n");
     expect(fake.connections).toHaveLength(0);
   });
 });
@@ -328,18 +442,18 @@ describe("refusals", () => {
       expect(read.exitCode).toBe(2);
       expect(read.stdout).toBe(
         [
-          "error: mysql-axi is read-only and has no update command",
+          "error: mariadb-axi is read-only and has no update command",
           "code: READ_ONLY",
           "help[2]:",
-          "  - For data on a local dev database use `mysql-rw-axi exec 'UPDATE ...'`",
-          "  - Upgrading is `npm install -g mysql-axi@latest`, run by a human",
+          "  - For data on a local dev database use `mariadb-rw-axi exec 'UPDATE ...'`",
+          "  - Upgrading is pulling the checkout and rebuilding (`git pull && pnpm install && pnpm run build`), run by a human",
           "",
         ].join("\n"),
       );
       const write = await rw(...args);
       expect(write.exitCode).toBe(2);
-      expect(write.stdout).toContain("error: mysql-rw-axi has no update command\ncode: VALIDATION_ERROR");
-      expect(write.stdout).toContain("Upgrading is `npm install -g mysql-rw-axi@latest`, run by a human");
+      expect(write.stdout).toContain("error: mariadb-rw-axi has no update command\ncode: VALIDATION_ERROR");
+      expect(write.stdout).toContain("Upgrading is pulling the checkout and rebuilding (`git pull && pnpm install && pnpm run build`), run by a human");
       expect(fake.connections).toHaveLength(0);
     },
   );
@@ -358,11 +472,11 @@ describe("refusals", () => {
     [["-d", "shop", "exec", "--file", "fix.sql"], 'exec "<sql>"'],
     [["import", "dump.sql", "--confirm"], "import <file.sql>"],
     [["db", "drop", "shop", "--confirm"], "db <create|drop> <name>"],
-  ])("answers mysql-rw-axi's commands in mysql-axi with READ_ONLY: %j", async (args, usage) => {
+  ])("answers mariadb-rw-axi's commands in mariadb-axi with READ_ONLY: %j", async (args, usage) => {
     const { stdout, exitCode } = await ro(...args);
     expect(exitCode).toBe(2);
-    expect(stdout).toContain(`is a mysql-rw-axi command - mysql-axi is read-only\ncode: READ_ONLY`);
-    expect(stdout).toContain(`For a local dev database use \`mysql-rw-axi ${usage}\``);
+    expect(stdout).toContain(`is a mariadb-rw-axi command - mariadb-axi is read-only\ncode: READ_ONLY`);
+    expect(stdout).toContain(`For a local dev database use \`mariadb-rw-axi ${usage}\``);
     expect(fake.connections).toHaveLength(0);
   });
 
@@ -373,9 +487,20 @@ describe("refusals", () => {
 });
 
 describe("doctor", () => {
+  const DOCTOR_COLUMNS = ["version", "user", "db", "ro", "server_ro", "role"];
+
+  it("checks tx_read_only and the active role", async () => {
+    fake.responder = answer({
+      "SELECT VERSION()": { columns: DOCTOR_COLUMNS, rows: [["10.11.20-MariaDB-ubu2204", "agent@%", "shop", 1, 0, null]] },
+      "SHOW GRANTS": { columns: ["g"], rows: [["GRANT SELECT ON `shop`.* TO `agent`@`%`"]] },
+    });
+    await ro("doctor");
+    expect(sqls()).toContain("SELECT VERSION() AS version, CURRENT_USER() AS user, DATABASE() AS db, @@tx_read_only AS ro, @@global.read_only AS server_ro, CURRENT_ROLE() AS role");
+  });
+
   it("warns when read-only credentials can write", async () => {
     fake.responder = answer({
-      "SELECT VERSION()": { columns: ["version", "user", "db", "ro", "server_ro"], rows: [["8.0.46", "agent@%", "shop", 1, 0]] },
+      "SELECT VERSION()": { columns: DOCTOR_COLUMNS, rows: [["10.11.20-MariaDB", "agent@%", "shop", 1, 0, null]] },
       "SHOW GRANTS": { columns: ["Grants for agent@%"], rows: [["GRANT SELECT, INSERT, UPDATE ON `shop`.* TO `agent`@`%`"]] },
     });
     const { stdout } = await ro("doctor");
@@ -387,20 +512,50 @@ describe("doctor", () => {
 
   it("stays quiet for a SELECT-only account", async () => {
     fake.responder = answer({
-      "SELECT VERSION()": { columns: ["version", "user", "db", "ro", "server_ro"], rows: [["8.0.46", "agent@%", "shop", 1, 0]] },
+      "SELECT VERSION()": { columns: DOCTOR_COLUMNS, rows: [["10.11.20-MariaDB", "agent@%", "shop", 1, 0, null]] },
       "SHOW GRANTS": { columns: ["g"], rows: [["GRANT USAGE ON *.* TO `agent`@`%`"], ["GRANT SELECT ON `shop`.* TO `agent`@`%`"]] },
     });
     const { stdout } = await ro("doctor");
     expect(stdout).not.toContain("warning");
     expect(stdout).toContain("grants: read-only - USAGE; SELECT");
   });
+
+  const ROLE_GRANTS = [
+    ["GRANT `r_read` TO `ro`@`%`"],
+    ["GRANT PROCESS, BINLOG MONITOR, SLAVE MONITOR ON *.* TO `ro`@`%` IDENTIFIED BY PASSWORD '*D82A1F0E3C4B5A6978D0E1F2A3B4C5D6E7F80912'"],
+    ["GRANT USAGE ON *.* TO `r_read`"],
+    ["GRANT SELECT, SHOW VIEW ON `shop`.* TO `r_read`"],
+    ["SET DEFAULT ROLE `r_read` FOR `ro`@`%`"],
+  ];
+
+  it("counts the active role's privileges and stays quiet when no other role is granted", async () => {
+    fake.responder = answer({
+      "SELECT VERSION()": { columns: DOCTOR_COLUMNS, rows: [["10.11.20-MariaDB", "ro@%", "shop", 1, 0, "r_read"]] },
+      "SHOW GRANTS": { columns: ["g"], rows: ROLE_GRANTS },
+    });
+    const { stdout } = await ro("doctor");
+    expect(stdout).not.toContain("warning");
+    expect(stdout).toContain("grants: read-only - PROCESS; BINLOG MONITOR; SLAVE MONITOR; USAGE; SELECT; SHOW VIEW");
+    expect(stdout).toContain("r_read (active role r_read; only its privileges are counted)");
+    expect(stdout).not.toContain("D82A1F0E");
+  });
+
+  it("warns about granted roles that are not active", async () => {
+    fake.responder = answer({
+      "SELECT VERSION()": { columns: DOCTOR_COLUMNS, rows: [["10.11.20-MariaDB", "ro@%", "shop", 1, 0, null]] },
+      "SHOW GRANTS": { columns: ["g"], rows: [["GRANT `r_write` TO `ro`@`%`"], ["GRANT SELECT ON `shop`.* TO `ro`@`%`"]] },
+    });
+    const { stdout } = await ro("doctor");
+    expect(stdout).toMatch(/^warning: these credentials may write through roles/);
+    expect(stdout).toContain("r_write (no active role; their privileges are not counted)");
+  });
 });
 
 describe("auth", () => {
   it("validates before saving a profile and keeps the password out of the config", async () => {
-    delete process.env["MYSQL_AXI_URL"];
+    delete process.env["MARIADB_AXI_URL"];
     fake.responder = answer({
-      "SELECT VERSION()": { columns: ["version", "user"], rows: [["8.0.46", "root@%"]] },
+      "SELECT VERSION()": { columns: ["version", "user"], rows: [["10.11.20-MariaDB", "root@%"]] },
       "SELECT 1 FROM information_schema.SCHEMATA": { columns: ["1"], rows: [[1]] },
     });
     const login = await ro("auth", "login", "--profile", "local", "--user", "root", "--no-password", "-d", "shop");
@@ -411,7 +566,7 @@ describe("auth", () => {
   });
 
   it("does not save a profile the server rejects", async () => {
-    delete process.env["MYSQL_AXI_URL"];
+    delete process.env["MARIADB_AXI_URL"];
     fake.connectError = { errno: 1045, sqlMessage: "Access denied for user 'root'" };
     const { stdout, exitCode } = await ro("auth", "login", "--profile", "local", "--user", "root", "--no-password");
     expect(exitCode).toBe(1);
@@ -420,9 +575,9 @@ describe("auth", () => {
   });
 });
 
-describe("mysql-rw-axi", () => {
+describe("mariadb-rw-axi", () => {
   it("refuses non-loopback hosts before connecting", async () => {
-    process.env["MYSQL_RW_AXI_URL"] = "mysql://root@203.0.113.7:3306/shop";
+    process.env["MARIADB_RW_AXI_URL"] = "mariadb://root@203.0.113.7:3306/shop";
     const { stdout, exitCode } = await rw("query", "SELECT 1");
     expect(exitCode).toBe(1);
     expect(stdout).toContain("code: FORBIDDEN");
@@ -432,7 +587,7 @@ describe("mysql-rw-axi", () => {
   it("keeps query read-only and points writes at exec", async () => {
     const { stdout, exitCode } = await rw("query", "UPDATE orders SET status = 'x' WHERE id = 1");
     expect(exitCode).toBe(2);
-    expect(stdout).toContain('Writes go through `mysql-rw-axi exec "<sql>"`');
+    expect(stdout).toContain('Writes go through `mariadb-rw-axi exec "<sql>"`');
   });
 
   it("runs exec without the read-only session", async () => {
@@ -484,7 +639,7 @@ describe("mysql-rw-axi", () => {
   });
 
   it("imports a script statement by statement after --confirm", async () => {
-    const file = join(process.env["MYSQL_RW_AXI_CONFIG_DIR"]!, "dump.sql");
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "dump.sql");
     writeFileSync(file, "-- Table structure\nDROP TABLE IF EXISTS t;\nCREATE TABLE t (a INT);\nINSERT INTO t VALUES (1),(2);\n-- Dump completed\n");
     const preview = await rw("import", file);
     expect(preview.stdout).toContain("irreversible_statements[1]{at,statement}:\n  1,DROP TABLE IF EXISTS t");
@@ -496,8 +651,30 @@ describe("mysql-rw-axi", () => {
     expect(fake.calls).toHaveLength(3);
   });
 
+  it("previews CREATE OR REPLACE TABLE, SET STATEMENT ... FOR DELETE and a hinted DELETE as irreversible", async () => {
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "replace.sql");
+    writeFileSync(
+      file,
+      "CREATE OR REPLACE TABLE t (a INT);\nCREATE OR REPLACE VIEW v AS SELECT 1;\nSET STATEMENT max_statement_time=1 FOR DELETE FROM t;\n/*+ NO_INDEX(t) */ DELETE FROM t;\n",
+    );
+    const preview = await rw("import", file);
+    expect(preview.stdout).toContain(
+      "irreversible_statements[3]{at,statement}:\n  1,CREATE OR REPLACE TABLE t (a INT)\n  3,SET STATEMENT max_statement_time=1 FOR DELETE FROM t\n  4,DELETE FROM t",
+    );
+    expect(fake.connections).toHaveLength(0);
+  });
+
+  it("previews statements that are irreversible when a version-gated comment is skipped", async () => {
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "gated.sql");
+    writeFileSync(file, "\uFEFF/*M!999999\\- enable the sandbox mode */\nDROP TABLE a;\n/*!40101 SET NAMES utf8mb4 */;\n/*!99999 SELECT */ DELETE FROM b;\n");
+    const preview = await rw("import", file);
+    expect(preview.stdout).toContain("irreversible_statements[2]{at,statement}:");
+    expect(preview.stdout).toMatch(/\n {2}1,[^\n]*DROP TABLE a"?\n {2}3,[^\n]*DELETE FROM b\n/);
+    expect(fake.connections).toHaveLength(0);
+  });
+
   it("reports which import statement failed and what was applied", async () => {
-    const file = join(process.env["MYSQL_RW_AXI_CONFIG_DIR"]!, "bad.sql");
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "bad.sql");
     writeFileSync(file, "CREATE TABLE t (a INT);\nINSERT INTO nope VALUES (1);\n");
     fake.responder = answer({ CREATE: { ok: {} }, INSERT: { error: { errno: 1146, sqlMessage: "Table 'shop.nope' doesn't exist" } } });
     const { stdout, exitCode } = await rw("import", file, "--confirm");
@@ -508,12 +685,8 @@ describe("mysql-rw-axi", () => {
 });
 
 describe("machine-readable output", () => {
-  const json = async (run: typeof ro, ...argv: string[]) => {
-    const { stdout, exitCode } = await run(...argv, "--json");
-    return { value: JSON.parse(stdout) as Record<string, any>, exitCode };
-  };
   const ORDERS_DESCRIBE: Record<string, Reply> = {
-    "SELECT TABLE_TYPE": { columns: ["type", "engine", "rows_est", "bytes", "comment", "collation"], rows: [["BASE TABLE", "InnoDB", 3, 16384, "", "utf8mb4_0900_ai_ci"]] },
+    "SELECT TABLE_TYPE": { columns: ["type", "engine", "rows_est", "bytes", "comment", "collation"], rows: [["BASE TABLE", "InnoDB", 3, 16384, "", "utf8mb4_general_ci"]] },
     "SELECT COLUMN_NAME": { columns: ["name", "type", "nullable", "k", "def", "extra", "comment", "coll", "gen"], rows: [["id", "int", "NO", "PRI", null, "", "", null, ""]] },
     "SELECT INDEX_NAME": { columns: ["name", "cols", "non_unique"], rows: [["PRIMARY", "id", 0]] },
     "SELECT k.CONSTRAINT_NAME": { columns: ["name"], rows: [] },
@@ -528,10 +701,10 @@ describe("machine-readable output", () => {
       "SELECT * FROM `shop`.`orders`": { columns: ["id", "note"], rows: [[1, "a: b, \"c\""]] },
       "SELECT TABLE_SCHEMA AS db, TABLE_NAME AS name": { columns: ["db", "name", "type", "rows_est"], rows: [["shop", "orders", "BASE TABLE", 3]] },
       "SELECT TABLE_SCHEMA AS db, TABLE_NAME AS tbl": { columns: ["db", "tbl", "name", "type"], rows: [] },
-      "EXPLAIN FORMAT=TRADITIONAL": { columns: ["id", "select_type", "table", "rows"], rows: [[1, "SIMPLE", "orders", "3"]] },
+      "EXPLAIN SELECT": { columns: ["id", "select_type", "table", "rows"], rows: [[1, "SIMPLE", "orders", "3"]] },
       "SHOW ENGINE INNODB MUTEX": { columns: ["Type", "Name", "Status"], rows: [["InnoDB", "rwlock: a.cc:1", "waits=1"], ["InnoDB", "rwlock: b.cc:2", "waits=2"]] },
     });
-    for (const argv of [["sample", "orders"], ["find", "ord"], ["explain", "--format", "traditional", "SELECT * FROM orders"], ["query", "SHOW ENGINE INNODB MUTEX"]]) {
+    for (const argv of [["sample", "orders"], ["find", "ord"], ["explain", "SELECT * FROM orders"], ["query", "SHOW ENGINE INNODB MUTEX"]]) {
       expect((await ro(...argv)).exitCode, argv.join(" ")).toBe(0);
     }
     expect((await rw("context")).exitCode).toBe(0);
@@ -559,12 +732,11 @@ describe("machine-readable output", () => {
     fake.responder = answer({
       "SHOW CREATE TABLE": { columns: ["Table", "Create Table"], rows: [["orders", ddl]] },
       "EXPLAIN FORMAT=JSON": { columns: ["EXPLAIN"], rows: [[plan]] },
-      "EXPLAIN FORMAT=TREE": { columns: ["EXPLAIN"], rows: [["-> Index lookup on orders"]] },
     });
     expect((await json(ro, "query", "SHOW CREATE TABLE orders")).value).toEqual({ Table: "orders", create_table: ddl });
     // Compact JSON stays a string, never decoded as TOON.
     expect(JSON.parse((await json(ro, "query", "EXPLAIN FORMAT=JSON SELECT 1")).value["explain"])).toEqual({ query_block: { select_id: 1 } });
-    expect((await json(rw, "explain", "SELECT * FROM orders WHERE id = 1")).value).toEqual({ plan: "-> Index lookup on orders" });
+    expect((await json(rw, "explain", "--format", "json", "SELECT * FROM orders WHERE id = 1")).value).toEqual({ plan });
   });
 
   it("--json keeps errors structured and the exit code", async () => {
@@ -576,7 +748,7 @@ describe("machine-readable output", () => {
   });
 
   it("--json works before the command and on the home view", async () => {
-    fake.responder = answer({ "SELECT VERSION()": { columns: ["version", "read_only"], rows: [["8.4.0", 0]] }, SELECT: { columns: ["name"], rows: [] } });
+    fake.responder = answer({ "SELECT VERSION()": { columns: ["version", "read_only"], rows: [["10.11.20-MariaDB", 0]] }, SELECT: { columns: ["name"], rows: [] } });
     const first = await ro("--json", "query", "DELETE FROM orders");
     expect(JSON.parse(first.stdout)).toMatchObject({ code: "READ_ONLY" });
     expect(first.exitCode).toBe(2);
@@ -593,7 +765,7 @@ describe("machine-readable output", () => {
   });
 
   it("--json wraps help pages that are not TOON", async () => {
-    expect(JSON.parse((await ro("--help", "--json")).stdout)["text"]).toContain("usage: mysql-axi");
-    expect(JSON.parse((await rw("exec", "--help", "--json")).stdout)["text"]).toContain("usage: mysql-rw-axi exec");
+    expect(JSON.parse((await ro("--help", "--json")).stdout)["text"]).toContain("usage: mariadb-axi");
+    expect(JSON.parse((await rw("exec", "--help", "--json")).stdout)["text"]).toContain("usage: mariadb-rw-axi exec");
   });
 });

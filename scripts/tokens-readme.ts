@@ -1,4 +1,4 @@
-// Writes the tables from test/tokens/results/<suite>/*.json into the mysql-axi README. Run after test:tokens.
+// Writes the tables from test/tokens/results/<suite>/*.json into the mariadb-axi README. Run after test:tokens.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderReadme, updateReadme, type Results, type Suite } from "../test/tokens/report.js";
@@ -13,6 +13,6 @@ for (const suite of ["efficiency", "accuracy", "large"] as Suite[]) {
     .map((f) => JSON.parse(readFileSync(join(dir, f), "utf-8")) as Results)
     .sort((a, b) => rank(a.model) - rank(b.model));
   if (all.length === 0) continue;
-  updateReadme("packages/mysql-axi/README.md", suite, renderReadme(suite, all));
+  updateReadme("packages/mariadb-axi/README.md", suite, renderReadme(suite, all));
   console.log(`${suite}: README updated from ${all.map((r) => `${r.model} (${r.results.length} runs)`).join(", ")}`);
 }

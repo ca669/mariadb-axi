@@ -2,7 +2,7 @@ import type { ParsedArgs } from "./args.js";
 import { rerunHint } from "./commands/common.js";
 import type { Column, RowsOutcome } from "./connection.js";
 import { block, type Obj } from "./render.js";
-import { isSecretColumn, REDACTED } from "./secrets.js";
+import { isSecretColumn, REDACTED, redactSecrets } from "./secrets.js";
 
 const MYSQL_TYPE_BIT = 16;
 
@@ -33,8 +33,25 @@ export function cell(value: unknown, column: Column, full: boolean): unknown {
     // JSON columns arrive parsed.
     text = JSON.stringify(value);
   }
+  // SHOW GRANTS, SHOW CREATE USER and mysql.global_priv carry hashes in ordinary text and JSON cells.
+  text = redactSecrets(text);
   if (full || text.length <= CELL_CHARS) return text;
   return `${text.slice(0, CELL_CHARS)}... (+${text.length - CELL_CHARS} chars; --full)`;
+}
+
+const DEFAULT_ESCAPES: Record<string, string> = { "\\\\": "\\", "\\n": "\n", "\\r": "\r", "\\0": "\0", "''": "'" };
+
+/**
+ * information_schema.COLUMNS.COLUMN_DEFAULT as a value: MariaDB quotes string
+ * literals ('paid', escaping \\ \n \r \0 and '') and reports no default as the
+ * bare text NULL; numbers and expressions (current_timestamp()) stay as they are.
+ */
+export function columnDefault(value: unknown): unknown {
+  if (value === null || value === undefined || value === "NULL") return null;
+  if (typeof value === "string" && value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/\\[\\nr0]|''/g, (escape) => DEFAULT_ESCAPES[escape]!);
+  }
+  return value;
 }
 
 /** Column names made unique so `SELECT a.id, b.id` keeps both. */

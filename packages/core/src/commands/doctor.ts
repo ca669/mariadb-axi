@@ -31,7 +31,7 @@ export async function doctorCommand(args: string[]): Promise<string> {
   const started = Date.now();
   const facts = await withSession(target, { readOnly: true, timeoutMs: timeoutMs(parsed) }, async (s) => {
     const latency = Date.now() - started;
-    const [info] = await s.all<Obj>("SELECT VERSION() AS version, CURRENT_USER() AS user, DATABASE() AS db, @@transaction_read_only AS ro, @@global.read_only AS server_ro");
+    const [info] = await s.all<Obj>("SELECT VERSION() AS version, CURRENT_USER() AS user, DATABASE() AS db, @@tx_read_only AS ro, @@global.read_only AS server_ro, CURRENT_ROLE() AS role");
     const grants = await s.all<Obj>("SHOW GRANTS");
     return { latency, info: info ?? {}, grants: grants.map((g) => String(Object.values(g)[0])) };
   });
@@ -47,11 +47,16 @@ export async function doctorCommand(args: string[]): Promise<string> {
   };
   if (Number(facts.info["server_ro"]) === 1) report["server_read_only"] = "on (the whole server refuses writes)";
   report["grants"] = grants.write.length > 0 ? `write-capable - ${listPrivileges(grants.write)}` : `read-only - ${grants.read.join("; ") || "none"}`;
-  if (grants.roles.length > 0) report["roles"] = `${grants.roles.join("; ")} (privileges not expanded)`;
+  const active = facts.info["role"] === null || facts.info["role"] === undefined ? undefined : String(facts.info["role"]);
+  if (grants.roles.length > 0) {
+    report["roles"] = `${grants.roles.join("; ")} (${active ? `active role ${active}; only its privileges are counted` : "no active role; their privileges are not counted"})`;
+  }
+  // The active role's grants are already in the counted lines; another granted role can be switched to with SET ROLE.
+  const otherRoles = grants.roles.filter((role) => role !== active);
 
   const help: string[] = [];
   let warning: Obj | undefined;
-  if (tool().mode === "read-only" && (grants.write.length > 0 || grants.roles.length > 0)) {
+  if (tool().mode === "read-only" && (grants.write.length > 0 || otherRoles.length > 0)) {
     warning = { warning: `these credentials ${grants.write.length > 0 ? "can write" : "may write through roles"} - ${tool().name} blocks writes with its client guard and a read-only session only` };
     if (grants.write.includes("EXECUTE")) {
       help.push("EXECUTE runs stored routines with their definer's rights - a routine called from a SELECT can change server state the guard cannot see");

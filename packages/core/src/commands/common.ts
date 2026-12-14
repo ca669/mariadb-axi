@@ -34,7 +34,7 @@ export function shellQuote(word: string): string {
   return SHELL_WORD.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
-/** `mysql-axi describe <table> -p staging -d shop`: a follow-up command on the connection this one used. */
+/** `mariadb-axi describe <table> -p staging -d shop`: a follow-up command on the connection this one used. */
 export function followUp(parsed: ParsedArgs, rest: string, options: { database?: boolean } = {}): string {
   const profile = flag(parsed, "--profile");
   const database = options.database === false ? undefined : flag(parsed, "--database");

@@ -1,0 +1,44 @@
+{
+  "name": "mariadb-axi",
+  "version": "0.1.0",
+  "description": "Read-only MariaDB CLI for agents - schemas, sample rows, capped SELECT/SHOW/DESC/EXPLAIN queries in token-efficient TOON. Writes are refused by a client-side guard plus a read-only session; not a grant check.",
+  "type": "module",
+  "keywords": [
+    "mariadb",
+    "read-only",
+    "sql",
+    "cli",
+    "agent",
+    "axi",
+    "toon"
+  ],
+  "bin": {
+    "mariadb-axi": "dist/mariadb-axi.js"
+  },
+  "files": [
+    "dist",
+    "skills/mariadb-axi",
+    "LICENSE",
+    "README.md"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.1",
+    "@toon-format/toon": "^4.4.0",
+    "axi-sdk-js": "^0.1.13",
+    "mysql2": "^3.24.6"
+  },
+  "author": "Pascal Misler",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ca669/mariadb-axi.git",
+    "directory": "packages/mariadb-axi"
+  },
+  "homepage": "https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-axi#readme",
+  "bugs": {
+    "url": "https://github.com/ca669/mariadb-axi/issues"
+  }
+}

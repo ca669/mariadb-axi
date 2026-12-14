@@ -19,7 +19,7 @@ flags{logout}:
   --profile <name> (default: the active profile)
 notes:
   Passwords are read from stdin only and stored in the OS keychain; profiles (non-secret) live in ~/.config/${name}.
-  ${tool().envPrefix}_URL=mysql://user:password@host:port/database overrides the profiles; ${tool().envPrefix}_PROFILE picks one for a single command.
+  ${tool().envPrefix}_URL=mariadb://user:password@host:port/database overrides the profiles; ${tool().envPrefix}_PROFILE picks one for a single command.
   Login connects first, so a typo never replaces a working profile.
 examples:
   printf %s "$DB_PASSWORD" | ${name} auth login --profile dev --host 127.0.0.1 --user app -d shop --password-stdin

@@ -1,9 +1,9 @@
 {
-  "name": "mysql-axi-monorepo",
-  "version": "0.1.6",
+  "name": "mariadb-axi-monorepo",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Monorepo for mysql-axi (read-only) and mysql-rw-axi (write, loopback only)",
+  "description": "Monorepo for mariadb-axi (read-only) and mariadb-rw-axi (write, loopback only), MariaDB 10.11 CLIs for agents",
   "scripts": {
     "build": "tsx scripts/build.ts",
     "build:skill": "tsx scripts/build-skill.ts",
@@ -15,7 +15,7 @@
     "safety:readme": "tsx scripts/safety-readme.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build && pnpm run build:skill -- --check && pnpm run safety:readme -- --check && pnpm run readme:check",
-    "version": "tsx scripts/sync-version.ts && git add packages/mysql-axi/package.json packages/mysql-rw-axi/package.json",
+    "version": "tsx scripts/sync-version.ts && git add packages/mariadb-axi/package.json packages/mariadb-rw-axi/package.json",
     "readme:check": "node scripts/check-readme.mjs"
   },
   "license": "MIT",
@@ -34,10 +34,10 @@
     "typescript": "^7.0.2",
     "vitest": "^5.0.4"
   },
-  "author": "Cristian Mos",
+  "author": "Pascal Misler",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cmosgh/mysql-axi.git"
+    "url": "git+https://github.com/ca669/mariadb-axi.git"
   },
   "packageManager": "pnpm@10.28.2",
   "pnpm": {
@@ -47,7 +47,7 @@
   },
   "readmeCheck": {
     "inherit": {
-      "mysql-rw-axi": "mysql-axi"
+      "mariadb-rw-axi": "mariadb-axi"
     }
   }
 }

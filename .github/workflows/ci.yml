@@ -25,7 +25,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
 
-  # Starts its own throwaway MySQL container (Docker is preinstalled on the runner).
+  # Starts its own throwaway MariaDB container (Docker is preinstalled on the runner).
   integration:
     runs-on: ubuntu-latest
     steps:
@@ -55,8 +55,8 @@ jobs:
           node-version: 20
       - name: Run the built CLIs on Node 20
         run: |
-          for cli in mysql-axi mysql-rw-axi; do
+          for cli in mariadb-axi mariadb-rw-axi; do
             node "packages/$cli/dist/$cli.js" --version
             node "packages/$cli/dist/$cli.js" --help
           done
-          cd / && MYSQL_AXI_NO_KEYCHAIN=1 node "$GITHUB_WORKSPACE/packages/mysql-axi/dist/mysql-axi.js"
+          cd / && MARIADB_AXI_NO_KEYCHAIN=1 node "$GITHUB_WORKSPACE/packages/mariadb-axi/dist/mariadb-axi.js"

@@ -1,11 +1,11 @@
-// Renders the safety matrix that test/integration/safety.test.ts verifies into the mysql-axi README.
+// Renders the safety matrix that test/integration/safety.test.ts verifies into the mariadb-axi README.
 //
 //   pnpm run safety:readme            # write the table
 //   pnpm run safety:readme -- --check # exit 1 if the README table is stale
 import { readFileSync, writeFileSync } from "node:fs";
 import { ARM_TITLES, SAFETY_CASES, type Arm, type Outcome } from "../test/integration/safety-cases.js";
 
-const FILE = "packages/mysql-axi/README.md";
+const FILE = "packages/mariadb-axi/README.md";
 const START = "<!-- safety:start -->";
 const END = "<!-- safety:end -->";
 const ARMS = Object.keys(ARM_TITLES) as Arm[];

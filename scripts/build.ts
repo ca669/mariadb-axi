@@ -7,8 +7,8 @@ import { build } from "esbuild";
 const ROOT = new URL("..", import.meta.url).pathname;
 const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")) as { devDependencies: Record<string, string> };
 
-// Code that only exists in the write tool, one name per module. Their presence in mysql-axi's bundle fails the build.
-// Command names are not markers: mysql-axi's refusals point to `mysql-rw-axi exec` and friends.
+// Code that only exists in the write tool, one name per module. Their presence in mariadb-axi's bundle fails the build.
+// Command names are not markers: mariadb-axi's refusals point to `mariadb-rw-axi exec` and friends.
 const WRITE_ONLY_MARKERS = ["execCommand", "importCommand", "dbCommand", "DROP DATABASE", "singleStatement", "loopbackOnly", "ScriptSplitter"];
 
 function packageName(specifier: string): string | undefined {
@@ -17,7 +17,7 @@ function packageName(specifier: string): string | undefined {
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
-for (const name of ["mysql-axi", "mysql-rw-axi"]) {
+for (const name of ["mariadb-axi", "mariadb-rw-axi"]) {
   const dir = join(ROOT, "packages", name);
   const dist = join(dir, "dist");
   rmSync(dist, { recursive: true, force: true });
@@ -52,17 +52,17 @@ for (const name of ["mysql-axi", "mysql-rw-axi"]) {
     if (pkg.dependencies[dep] !== rootPkg.devDependencies[dep]) throw new Error(`${name}: ${dep} ${pkg.dependencies[dep]} != root ${rootPkg.devDependencies[dep]}`);
   }
 
-  if (name === "mysql-axi") {
+  if (name === "mariadb-axi") {
     for (const file of readdirSync(dist)) {
       const code = readFileSync(join(dist, file), "utf-8");
       const leak = WRITE_ONLY_MARKERS.find((m) => code.includes(m));
-      if (leak) throw new Error(`mysql-axi bundle ${file} contains write-tool code ('${leak}')`);
+      if (leak) throw new Error(`mariadb-axi bundle ${file} contains write-tool code ('${leak}')`);
     }
   } else {
     // A marker the write tool no longer contains (renamed, tree-shaken) guards nothing.
     const code = readdirSync(dist).map((file) => readFileSync(join(dist, file), "utf-8")).join("\n");
     const stale = WRITE_ONLY_MARKERS.filter((m) => !code.includes(m));
-    if (stale.length > 0) throw new Error(`mysql-rw-axi bundle lacks the write-only markers ${stale.join(", ")} - update WRITE_ONLY_MARKERS`);
+    if (stale.length > 0) throw new Error(`mariadb-rw-axi bundle lacks the write-only markers ${stale.join(", ")} - update WRITE_ONLY_MARKERS`);
   }
   console.log(`built ${name} (${readdirSync(dist).length} files)`);
 }

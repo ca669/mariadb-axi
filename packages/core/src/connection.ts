@@ -1,6 +1,7 @@
 import mysql from "mysql2";
-import { fromDriverError } from "./errors.js";
+import { axiError, fromDriverError } from "./errors.js";
 import { describeTarget, type Target } from "./target.js";
+import { tool } from "./tool.js";
 
 export interface Column {
   name: string;
@@ -32,10 +33,8 @@ export type Outcome = RowsOutcome | OkOutcome;
 
 export interface SessionOptions {
   readOnly: boolean;
-  /** Server-side cap for SELECT (max_execution_time); omitted = none. */
+  /** Server-side cap per statement (max_statement_time); omitted = none. */
   timeoutMs?: number;
-  /** Bypass the cached information_schema statistics so sizes are current. */
-  freshStats?: boolean;
   /** Limit for the TCP connect and handshake (default 10 s). */
   connectTimeoutMs?: number;
   /** Aborting destroys the connection, also while it is still opening. */
@@ -165,9 +164,39 @@ export class Session {
   }
 }
 
+/** The first statement of every session; test/fake-mysql.ts answers it. */
+const SERVER_SQL = "SELECT VERSION() AS server_version, @@SESSION.sql_mode AS sql_mode";
+
+/** sql_mode flags that change how the server lexes quotes and backslashes; read sessions run without them. */
+const LEXING_MODES = new Set(["ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "ANSI", "DB2", "MSSQL", "ORACLE", "POSTGRESQL", "MAXDB"]);
+
+/** `mode` without the lexing flags, or undefined when it has none (every other flag stays). */
+function withoutLexingModes(mode: string): string | undefined {
+  const flags = mode.split(",").filter((flag) => flag.trim() !== "");
+  const kept = flags.filter((flag) => !LEXING_MODES.has(flag.trim().toUpperCase()));
+  return kept.length === flags.length ? undefined : kept.join(",");
+}
+
 /**
- * Opens a session. Read sessions run in `transaction_read_only` (the only
- * mode that also blocks DDL) inside START TRANSACTION READ ONLY.
+ * Refuses anything but MariaDB 10.11 to 11.x and returns the session sql_mode.
+ * MySQL 5.7 and MariaDB 10.1+ know tx_read_only and max_statement_time too, so
+ * the SET alone proves nothing; MariaDB 12 runs optimizer hints the guard does not check.
+ */
+async function checkServer(session: Session): Promise<string> {
+  const [row] = await session.all<{ server_version: unknown; sql_mode: unknown }>(SERVER_SQL);
+  const version = String(row?.server_version ?? "unknown");
+  const mariaDb = /mariadb/i.test(version);
+  const [major = 0, minor = 0] = (version.match(/^(\d+)\.(\d+)/) ?? []).slice(1).map(Number);
+  if (mariaDb && ((major === 10 && minor >= 11) || major === 11)) return String(row?.sql_mode ?? "");
+  throw axiError(`the server is ${version} - ${tool().name} supports MariaDB 10.11 to 11.x`, "SQL_ERROR", mariaDb ? [] : ["For MySQL use mysql-axi"]);
+}
+
+/**
+ * Opens a session on MariaDB 10.11 to 11.x. Read sessions run in
+ * `tx_read_only` (the only mode that also blocks DDL) inside START
+ * TRANSACTION READ ONLY, and without the sql_mode flags that change lexing
+ * (ANSI_QUOTES, NO_BACKSLASH_ESCAPES, MSSQL, ORACLE, ...), so the server reads
+ * a statement the way the guard's default pass did.
  */
 export async function openSession(target: Target, options: SessionOptions): Promise<Session> {
   const conn = mysql.createConnection(connectionOptions(target, options));
@@ -177,14 +206,20 @@ export async function openSession(target: Target, options: SessionOptions): Prom
   options.signal?.addEventListener("abort", () => session.destroy(), { once: true });
   try {
     await new Promise<void>((resolve, reject) => conn.connect((error) => (error ? reject(error) : resolve())));
+    const sqlMode = await checkServer(session);
     const settings: string[] = [];
     const values: unknown[] = [];
-    if (options.readOnly) settings.push("SESSION transaction_read_only = ON");
-    if (options.timeoutMs !== undefined) {
-      settings.push("SESSION max_execution_time = ?");
-      values.push(options.timeoutMs);
+    if (options.readOnly) settings.push("SESSION tx_read_only = ON");
+    const pinned = options.readOnly ? withoutLexingModes(sqlMode) : undefined;
+    if (pinned !== undefined) {
+      settings.push("SESSION sql_mode = ?");
+      values.push(pinned);
     }
-    if (options.freshStats) settings.push("SESSION information_schema_stats_expiry = 0");
+    if (options.timeoutMs !== undefined) {
+      // Seconds, fractions allowed.
+      settings.push("SESSION max_statement_time = ?");
+      values.push(options.timeoutMs / 1000);
+    }
     if (settings.length > 0) await session.all(`SET ${settings.join(", ")}`, values);
     if (options.readOnly) await session.all("START TRANSACTION READ ONLY");
     return session;

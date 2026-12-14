@@ -33,7 +33,8 @@ export interface Command {
 /** Answers a command name with an error instead of running anything. */
 export type Refusal = () => AxiError;
 
-export const upgradeHint = (name: string): string => `Upgrading is \`npm install -g ${name}@latest\`, run by a human`;
+/** Not on npm: both CLIs are built from a checkout. */
+export const UPGRADE_HINT = "Upgrading is pulling the checkout and rebuilding (`git pull && pnpm install && pnpm run build`), run by a human";
 
 /** Commands both CLIs share; all of them read through a read-only session. */
 export const READ_COMMANDS: Record<string, Command> = {

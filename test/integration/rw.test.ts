@@ -6,7 +6,7 @@ import { ro, rw } from "../helpers.js";
 import { hinted, inContainer, rootUrl, scalar, scratchDatabase, serverPort, shell, spawnCli, sql } from "./db.js";
 
 const DB = "axi_it_rw";
-const dir = mkdtempSync(join(tmpdir(), "mysql-axi-it-"));
+const dir = mkdtempSync(join(tmpdir(), "mariadb-axi-it-"));
 const tableExists = async (table: string, database = DB) =>
   (await sql("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", undefined, [database, table])).length > 0;
 
@@ -24,7 +24,7 @@ describe("read commands stay read-only", () => {
   it("query refuses writes and points at exec", async () => {
     const { stdout, exitCode } = await rw("query", "DELETE FROM notes");
     expect(exitCode).toBe(2);
-    expect(stdout).toContain('Writes go through `mysql-rw-axi exec "<sql>"`');
+    expect(stdout).toContain('Writes go through `mariadb-rw-axi exec "<sql>"`');
   });
 
   it("query runs in a read-only session, so a writing function fails", async () => {
@@ -155,7 +155,7 @@ describe("import", () => {
     return file;
   };
 
-  it("round-trips a real mysqldump with routines, triggers and views", async () => {
+  it("round-trips a real mariadb-dump with routines, triggers and views", async () => {
     const source = "axi_it_dump_src";
     await scratchDatabase(source, [
       "CREATE TABLE people (id INT PRIMARY KEY, name VARCHAR(40), note TEXT)",
@@ -165,7 +165,9 @@ describe("import", () => {
       "CREATE FUNCTION shout(s TEXT) RETURNS TEXT DETERMINISTIC BEGIN DECLARE out_text TEXT; SET out_text = UPPER(s); RETURN out_text; END",
       "CREATE VIEW names AS SELECT name FROM people",
     ]);
-    const dump = inContainer(["mysqldump", "-uroot", "--routines", "--triggers", "--skip-dump-date", source]);
+    const dump = inContainer(["mariadb-dump", "-uroot", "--routines", "--triggers", "--skip-dump-date", source]);
+    // The first line is for the mariadb client; the import drops it.
+    expect(dump).toMatch(/^\/\*M!999999\\- enable the sandbox mode \*\//);
     const file = write("real-dump.sql", [dump]);
     await scratchDatabase(DB);
 
@@ -215,7 +217,7 @@ describe("import", () => {
     expect(stdout).toContain("first_warnings[2]{at,level,code,message}:\n  2,Warning,1265,");
     expect(stdout).toContain("3,Note,1449,");
     expect(stdout).toContain("definer 'axi_it_ghost'@'%' does not exist on this server");
-    expect((await ro("query", "SELECT * FROM legacy_view")).stdout).toContain("MySQL 1449");
+    expect((await ro("query", "SELECT * FROM legacy_view")).stdout).toContain("MariaDB 1449");
   });
 
   it("streams a dump bigger than one read chunk", async () => {
@@ -254,13 +256,13 @@ describe("db", () => {
   });
 
   it("works when the default database does not exist yet", async () => {
-    process.env["MYSQL_RW_AXI_URL"] = rootUrl(name);
+    process.env["MARIADB_RW_AXI_URL"] = rootUrl(name);
     try {
       expect((await rw("db", "create", name)).stdout).toContain("result: created");
       expect((await rw("exec", "CREATE TABLE first (a INT)")).exitCode).toBe(0);
       expect(await tableExists("first", name)).toBe(true);
     } finally {
-      process.env["MYSQL_RW_AXI_URL"] = rootUrl(DB);
+      process.env["MARIADB_RW_AXI_URL"] = rootUrl(DB);
     }
   });
 
@@ -278,7 +280,7 @@ describe("db", () => {
 
 describe("loopback only", () => {
   it.each(["10.0.0.1", "192.168.1.10", "8.8.8.8", "[2001:db8::1]"])("refuses %s before connecting", async (host) => {
-    process.env["MYSQL_RW_AXI_URL"] = `mysql://root:pw@${host}:${serverPort()}/${DB}`;
+    process.env["MARIADB_RW_AXI_URL"] = `mariadb://root:pw@${host}:${serverPort()}/${DB}`;
     try {
       for (const args of [["exec", "SELECT 1"], ["db", "create", "x"], ["query", "SELECT 1"], ["doctor"]]) {
         const started = Date.now();
@@ -288,19 +290,19 @@ describe("loopback only", () => {
         expect(Date.now() - started).toBeLessThan(2000);
       }
     } finally {
-      process.env["MYSQL_RW_AXI_URL"] = rootUrl(DB);
+      process.env["MARIADB_RW_AXI_URL"] = rootUrl(DB);
     }
   });
 
   it("reaches a server published on 127.0.0.1 only through localhost", async () => {
     // The test container listens on IPv4 only; localhost resolves to ::1 first on macOS.
-    process.env["MYSQL_RW_AXI_URL"] = rootUrl(DB).replace("@127.0.0.1:", "@localhost:");
+    process.env["MARIADB_RW_AXI_URL"] = rootUrl(DB).replace("@127.0.0.1:", "@localhost:");
     try {
       const { stdout, exitCode } = await rw("query", "SELECT 1 AS ok");
       expect(exitCode, stdout).toBe(0);
       expect(stdout).toContain("result[1]{ok}:\n  1");
     } finally {
-      process.env["MYSQL_RW_AXI_URL"] = rootUrl(DB);
+      process.env["MARIADB_RW_AXI_URL"] = rootUrl(DB);
     }
   });
 
@@ -314,8 +316,8 @@ describe("loopback only", () => {
     for (const command of ["exec", "import", "db"]) {
       const { stdout, exitCode } = await ro(command, "x");
       expect(exitCode).toBe(2);
-      expect(stdout).toContain(`error: ${command} is a mysql-rw-axi command - mysql-axi is read-only\ncode: READ_ONLY`);
-      expect(stdout).toContain(`For a local dev database use \`mysql-rw-axi ${command} `);
+      expect(stdout).toContain(`error: ${command} is a mariadb-rw-axi command - mariadb-axi is read-only\ncode: READ_ONLY`);
+      expect(stdout).toContain(`For a local dev database use \`mariadb-rw-axi ${command} `);
     }
   });
 
@@ -323,10 +325,10 @@ describe("loopback only", () => {
     const read = spawnCli("ro", ["update"]);
     expect(read.exitCode).toBe(2);
     expect(read.stdout).toContain("code: READ_ONLY");
-    expect(read.stdout).toContain("npm install -g mysql-axi@latest");
+    expect(read.stdout).toContain("git pull && pnpm install && pnpm run build");
     const write = spawnCli("rw", ["update", "--check"]);
     expect(write.exitCode).toBe(2);
-    expect(write.stdout).toContain("npm install -g mysql-rw-axi@latest");
+    expect(write.stdout).toContain("git pull && pnpm install && pnpm run build");
   });
 });
 
@@ -335,22 +337,22 @@ describe("home", () => {
     const { stdout, exitCode } = await rw();
     expect(exitCode).toBe(0);
     expect(stdout).toMatch(/\nwarning: WRITE-CAPABLE/);
-    expect(stdout).toMatch(/\nserver: MySQL 8\.\d+\.\d+\n/);
+    expect(stdout).toMatch(/\nserver: MariaDB 10\.11\.\d+\n/);
     expect(stdout).toContain(`database: ${DB} - `);
-    expect(stdout).toContain('Writes go through `mysql-rw-axi exec "<sql>"`');
+    expect(stdout).toContain('Writes go through `mariadb-rw-axi exec "<sql>"`');
     expect(stdout).not.toContain(new URL(rootUrl()).password);
   });
 
   it("shows a non-loopback target as unavailable without connecting", async () => {
-    process.env["MYSQL_RW_AXI_URL"] = "mysql://agent:hunter2@10.1.2.3:3306/shop";
+    process.env["MARIADB_RW_AXI_URL"] = "mariadb://agent:hunter2@10.1.2.3:3306/shop";
     try {
       const { stdout, exitCode } = await rw();
       expect(exitCode).toBe(0);
       expect(stdout).toMatch(/\nlive: "?unavailable - refusing host '10\.1\.2\.3'/);
-      expect(stdout).toContain("Use mysql-axi (read-only) for any database that is not local");
+      expect(stdout).toContain("Use mariadb-axi (read-only) for any database that is not local");
       expect(stdout).not.toContain("hunter2");
     } finally {
-      process.env["MYSQL_RW_AXI_URL"] = rootUrl(DB);
+      process.env["MARIADB_RW_AXI_URL"] = rootUrl(DB);
     }
   });
 });

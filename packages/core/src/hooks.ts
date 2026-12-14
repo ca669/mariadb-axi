@@ -32,7 +32,7 @@ export const hookCommand = (bin: string, kind: HookKind): string => `${bin} ${AR
 /**
  * Which of our hooks a command is: this tool's binary (by file name, wherever it is installed) running
  * `context` or `context end`. A bare binary is an older install that ran the overview: ours, to repair.
- * Anything else, such as a hand-written `mysql-axi databases`, belongs to the user.
+ * Anything else, such as a hand-written `mariadb-axi databases`, belongs to the user.
  */
 export function ourHook(command: unknown, name: string): HookKind | undefined {
   if (typeof command !== "string") return undefined;

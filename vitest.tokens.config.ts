@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-// Local only: spends model tokens. Same throwaway MySQL container as the integration suite.
+// Local only: spends model tokens. Same throwaway MariaDB container as the integration suite.
 export default defineConfig({
   test: {
     include: ["test/tokens/**/*.test.ts"],

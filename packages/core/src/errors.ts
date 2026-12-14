@@ -40,7 +40,7 @@ export function fromDriverError(error: unknown, where: string): AxiError {
   if (error instanceof AxiError) return error;
   const e = (error ?? {}) as DriverError;
   // Syntax errors quote the SQL near the problem, which can include a password.
-  const sql = e.sqlMessage ? `${redactSecrets(e.sqlMessage)} (MySQL ${e.errno})` : undefined;
+  const sql = e.sqlMessage ? `${redactSecrets(e.sqlMessage)} (MariaDB ${e.errno})` : undefined;
   switch (e.code) {
     case "ECONNREFUSED":
       return axiError(`cannot reach ${where} - connection refused`, "NETWORK", ["Is the server running? Check `docker ps` or the host/port of the profile"]);
@@ -66,7 +66,7 @@ export function fromDriverError(error: unknown, where: string): AxiError {
     case 1049:
     case 1146:
       return axiError(sql ?? "not found", "NOT_FOUND");
-    case 3024:
+    case 1969:
       // Read commands add the explain hint with their connection flags.
       return axiError("query exceeded the time limit", "TIMEOUT", ["Raise --timeout <seconds> only on a database you own - a long scan loads a shared server"]);
     case 1792:
