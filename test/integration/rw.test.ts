@@ -325,10 +325,10 @@ describe("loopback only", () => {
     const read = spawnCli("ro", ["update"]);
     expect(read.exitCode).toBe(2);
     expect(read.stdout).toContain("code: READ_ONLY");
-    expect(read.stdout).toContain("git pull && pnpm install && pnpm run build");
+    expect(read.stdout).toContain("npm install -g mariadb-axi@latest");
     const write = spawnCli("rw", ["update", "--check"]);
     expect(write.exitCode).toBe(2);
-    expect(write.stdout).toContain("git pull && pnpm install && pnpm run build");
+    expect(write.stdout).toContain("npm install -g mariadb-rw-axi@latest");
   });
 });
 

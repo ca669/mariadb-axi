@@ -446,14 +446,14 @@ describe("refusals", () => {
           "code: READ_ONLY",
           "help[2]:",
           "  - For data on a local dev database use `mariadb-rw-axi exec 'UPDATE ...'`",
-          "  - Upgrading is pulling the checkout and rebuilding (`git pull && pnpm install && pnpm run build`), run by a human",
+          "  - Upgrading is `npm install -g mariadb-axi@latest`, run by a human",
           "",
         ].join("\n"),
       );
       const write = await rw(...args);
       expect(write.exitCode).toBe(2);
       expect(write.stdout).toContain("error: mariadb-rw-axi has no update command\ncode: VALIDATION_ERROR");
-      expect(write.stdout).toContain("Upgrading is pulling the checkout and rebuilding (`git pull && pnpm install && pnpm run build`), run by a human");
+      expect(write.stdout).toContain("Upgrading is `npm install -g mariadb-rw-axi@latest`, run by a human");
       expect(fake.connections).toHaveLength(0);
     },
   );

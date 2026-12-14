@@ -39,5 +39,9 @@
   "homepage": "https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-rw-axi#readme",
   "bugs": {
     "url": "https://github.com/ca669/mariadb-axi/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

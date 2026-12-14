@@ -1,4 +1,4 @@
-import { READ_COMMANDS, runCli, UPGRADE_HINT, type MainOptions, type Refusal } from "../../core/src/cli.js";
+import { READ_COMMANDS, runCli, upgradeHint, type MainOptions, type Refusal } from "../../core/src/cli.js";
 import { axiError } from "../../core/src/errors.js";
 import type { Tool } from "../../core/src/tool.js";
 import { VERSION } from "./version.js";
@@ -40,7 +40,7 @@ const REFUSALS = {
   update: () =>
     axiError("mariadb-axi is read-only and has no update command", "READ_ONLY", [
       "For data on a local dev database use `mariadb-rw-axi exec 'UPDATE ...'`",
-      UPGRADE_HINT,
+      upgradeHint("mariadb-axi"),
     ]),
   exec: writeCommand("exec", 'exec "<sql>"'),
   import: writeCommand("import", "import <file.sql>"),

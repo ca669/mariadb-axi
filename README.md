@@ -29,12 +29,9 @@ These are two separate packages, so installing or allowing only `mariadb-axi` me
 
 ## Install
 
-Not on npm. Install from a checkout:
-
 ```sh
-pnpm install && pnpm run build
-npm install -g ./packages/mariadb-axi
-npm install -g ./packages/mariadb-rw-axi   # only where an agent may write to a local database
+npm install -g mariadb-axi
+npm install -g mariadb-rw-axi   # only where an agent may write to a local database
 ```
 
 ## Layout
@@ -57,7 +54,7 @@ pnpm run tokens:readme      # publish test/tokens/results/<suite>/<model>.json a
 pnpm run safety:readme      # render the safety matrix that test/integration/safety.test.ts verifies
 ```
 
-`npm version patch` bumps the root and both packages together.
+Both packages are released together: `npm version patch && git push --follow-tags` bumps the root and both packages, and the Release workflow publishes both on npm (only from a `v*` tag, through the `npm` environment).
 
 MIT licensed. Copyright Cristian Mos (upstream) and Pascal Misler (this fork).
 

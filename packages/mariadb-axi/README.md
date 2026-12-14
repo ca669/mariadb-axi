@@ -4,7 +4,7 @@
 
 A fork of [mysql-axi](https://github.com/cmosgh/mysql-axi) by Cristian Mos for MariaDB 10.11 to 11.x. MySQL is not supported: use mysql-axi there.
 
-It cannot change data. For writing to a **local** dev database there is a separate package, [`mariadb-rw-axi`](../mariadb-rw-axi).
+It cannot change data. For writing to a **local** dev database there is a separate package, [`mariadb-rw-axi`](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-rw-axi).
 
 ```sh
 printf %s "$DB_PASSWORD" | mariadb-axi auth login --profile dev --host 127.0.0.1 --user app -d shop --password-stdin
@@ -19,12 +19,11 @@ mariadb-axi "SHOW TABLES"        # bare SQL runs as query
 
 ## Install
 
-Not on npm. Install from a checkout of [ca669/mariadb-axi](https://github.com/ca669/mariadb-axi):
-
 ```sh
-pnpm install && pnpm run build
-npm install -g ./packages/mariadb-axi
+npm install -g mariadb-axi
 ```
+
+Source: [ca669/mariadb-axi](https://github.com/ca669/mariadb-axi).
 
 ## Safe to auto-approve
 
@@ -94,7 +93,7 @@ Every statement passes through two layers:
 
 ## Recipes
 
-These are the flows in `test/integration/scenarios.test.ts`. The fixes need the local-only [`mariadb-rw-axi`](../mariadb-rw-axi).
+These are the flows in `test/integration/scenarios.test.ts`. The fixes need the local-only [`mariadb-rw-axi`](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-rw-axi).
 
 **Slow query: find the table scan, check the fix.**
 ```sh
@@ -200,7 +199,7 @@ help[3]:
 | `mariadb-axi setup hooks --project` | everyone working in this repository (commit the files) | `.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/`; Codex also needs `[features] hooks = true` in `~/.codex/config.toml`, which this adds |
 | `mariadb-axi setup hooks --local` | only you, only in this repository (Claude Code) | `.claude/settings.local.json`; it says so if git would commit the file |
 
-- **Install first:** run setup from a global install (`npm install -g ./packages/mariadb-axi` from a checkout, see [Install](#install)). An `npx` or `pnpm dlx` copy is refused: its cache is not on PATH in later sessions, so the hook would break.
+- **Install first:** run setup from a global install (`npm install -g mariadb-axi`). An `npx` or `pnpm dlx` copy is refused: its cache is not on PATH in later sessions, so the hook would break.
 - **Scope:** run `--project` and `--local` from the repository root. `setup status` and `setup uninstall` take the same flag. The hook runs `mariadb-axi` when that is on your PATH, so a committed `--project` hook works for teammates who install it too; otherwise it stores the absolute path of your install.
 - **Repairs:** rerun `setup hooks` after you upgrade or move the install. It rewrites the hook command and is a no-op when nothing changed. `setup status` shows `broken` or `outdated` when a rerun is needed.
 - **Other hooks:** setup changes only its own hooks. It recognises them by the binary name and `context` argument, and leaves any other hook alone, an installed mysql-axi's included.

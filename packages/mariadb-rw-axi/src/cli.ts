@@ -1,4 +1,4 @@
-import { READ_COMMANDS, runCli, UPGRADE_HINT, type MainOptions } from "../../core/src/cli.js";
+import { READ_COMMANDS, runCli, upgradeHint, type MainOptions } from "../../core/src/cli.js";
 import { usageError } from "../../core/src/errors.js";
 import type { Tool } from "../../core/src/tool.js";
 import { dbCommand, DB_HELP } from "./commands/db.js";
@@ -56,7 +56,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
         ...READ_COMMANDS,
       },
       refusals: {
-        update: () => usageError("mariadb-rw-axi has no update command", ["Run `mariadb-rw-axi exec 'UPDATE ...'` to change data", UPGRADE_HINT]),
+        update: () => usageError("mariadb-rw-axi has no update command", ["Run `mariadb-rw-axi exec 'UPDATE ...'` to change data", upgradeHint("mariadb-rw-axi")]),
       },
     },
     options,

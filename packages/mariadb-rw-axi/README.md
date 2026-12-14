@@ -3,7 +3,7 @@
 > [!CAUTION]
 > **WRITE ACCESS. This tool can modify and DROP data.**
 > It only connects to loopback hosts (127.0.0.0/8, ::1) and unix sockets, and nothing can override that. However, **an SSH tunnel to 127.0.0.1 also counts as loopback**: never tunnel it to a shared or production database.
-> For reading, or for any database that is not a local dev copy, use the read-only [`mariadb-axi`](../mariadb-axi).
+> For reading, or for any database that is not a local dev copy, use the read-only [`mariadb-axi`](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-axi).
 
 MariaDB CLI for agents that need to change a **local** development database. It follows the [AXI](https://axi.md) principles and prints token-efficient [TOON](https://github.com/toon-format/toon). A fork of [mysql-rw-axi](https://github.com/cmosgh/mysql-axi/tree/main/packages/mysql-rw-axi) by Cristian Mos for MariaDB 10.11 to 11.x; MySQL is not supported.
 
@@ -19,12 +19,13 @@ mariadb-rw-axi "SELECT COUNT(*) FROM orders"            # bare SQL runs as a rea
 
 ## Install
 
-Not on npm. Install from a checkout of [ca669/mariadb-axi](https://github.com/ca669/mariadb-axi), only on machines where an agent may write to a local database:
+Only on machines where an agent may write to a local database:
 
 ```sh
-pnpm install && pnpm run build
-npm install -g ./packages/mariadb-rw-axi
+npm install -g mariadb-rw-axi
 ```
+
+Source: [ca669/mariadb-axi](https://github.com/ca669/mariadb-axi).
 
 ## What it does
 
@@ -39,7 +40,7 @@ npm install -g ./packages/mariadb-rw-axi
   - The file is streamed, so dumps larger than memory work; `-` (stdin) is spooled to a temp file first.
   - The summary counts server warnings and shows the first five (silent truncation, zero dates). DEFINER accounts that do not exist on this server are flagged, because their views, triggers and routines fail later with MariaDB 1449.
 - **`db create|drop <name>`:** idempotent. `drop` previews the table count and size until `--confirm`, and system schemas are always refused.
-- **Every `mariadb-axi` command** (`query`, `sample`, `describe`, `tables`, …). These **still run read-only**, so writes always go through `exec`. Bare SQL (`mariadb-rw-axi "SELECT …"`) runs as `query`; a bare write is refused with a pointer to `exec`. Reads get the same protection as `mariadb-axi`, shown in its [safety table](../mariadb-axi#safe-to-auto-approve).
+- **Every `mariadb-axi` command** (`query`, `sample`, `describe`, `tables`, …). These **still run read-only**, so writes always go through `exec`. Bare SQL (`mariadb-rw-axi "SELECT …"`) runs as `query`; a bare write is refused with a pointer to `exec`. Reads get the same protection as `mariadb-axi`, shown in its [safety table](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-axi#safe-to-auto-approve).
 - **Rows** from `query` or from an `exec` that returns rows are capped at 50 (`--limit`, max 1000). A cut result reports the total, such as `rows: 50 of 72 shown`, and the `--limit` that shows them all.
 
 The irreversible-statement detection is a best-effort check against mistakes, not a sandbox. The loopback rule is the real boundary.
@@ -77,7 +78,7 @@ mariadb-rw-axi exec "UPDATE orders SET status = 'paid' WHERE id = 42"   # affect
 
 ## Live overview
 
-`mariadb-rw-axi` with no command starts with the `WRITE-CAPABLE` warning and the loopback scope. It then connects with short limits and shows the server and the default database's tables, like [`mariadb-axi`](../mariadb-axi#live-overview), reading through a read-only session. A profile outside the loopback rule shows as `live: unavailable` without connecting.
+`mariadb-rw-axi` with no command starts with the `WRITE-CAPABLE` warning and the loopback scope. It then connects with short limits and shows the server and the default database's tables, like [`mariadb-axi`](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-axi#live-overview), reading through a read-only session. A profile outside the loopback rule shows as `live: unavailable` without connecting.
 
 ## Connections
 
@@ -97,7 +98,7 @@ mariadb-rw-axi exec "UPDATE orders SET status = 'paid' WHERE id = 42" --json | j
 
 There are two ways to tell an agent about `mariadb-rw-axi`, and you only need one. Install either only where writing is wanted:
 
-- **Session hook:** `mariadb-rw-axi setup hooks --local` covers one repository, for you only. At session start the agent gets `mariadb-rw-axi context`, which starts with the `WRITE-CAPABLE` warning and the loopback scope and never connects. At session end Claude Code records which commands ran, by name and count. It works like [`mariadb-axi`'s hook](../mariadb-axi#session-hook), including `--project`, `setup status` and `setup uninstall`. With both tools installed, a common setup is `mariadb-axi setup hooks` for every session and `mariadb-rw-axi setup hooks --local` in the repositories whose local database the agent may change.
+- **Session hook:** `mariadb-rw-axi setup hooks --local` covers one repository, for you only. At session start the agent gets `mariadb-rw-axi context`, which starts with the `WRITE-CAPABLE` warning and the loopback scope and never connects. At session end Claude Code records which commands ran, by name and count. It works like [`mariadb-axi`'s hook](https://github.com/ca669/mariadb-axi/tree/main/packages/mariadb-axi#session-hook), including `--project`, `setup status` and `setup uninstall`. With both tools installed, a common setup is `mariadb-axi setup hooks` for every session and `mariadb-rw-axi setup hooks --local` in the repositories whose local database the agent may change.
 - **Skill:** `npx skills add ca669/mariadb-axi --skill mariadb-rw-axi` installs [`skills/mariadb-rw-axi/SKILL.md`](skills/mariadb-rw-axi/SKILL.md). It loads only when a task must change a local database, and costs nothing per session.
 
 Allow `Bash(mariadb-rw-axi:*)` only in projects where an agent should change a local database.
