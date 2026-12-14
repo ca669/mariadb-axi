@@ -84,7 +84,7 @@ mariadb-rw-axi exec "UPDATE orders SET status = 'paid' WHERE id = 42"   # affect
 
 - **Profiles:** `auth login` connects first, then stores the profile. The password goes in the OS keychain and the rest goes in `~/.config/mariadb-rw-axi/config.json`.
 - **Separate from `mariadb-axi`:** the profiles, keychain entries and env vars are not shared, so read-write credentials are never visible to the read-only tool. They are separate from an installed mysql-rw-axi too.
-- **Env override:** `MARIADB_RW_AXI_URL=mariadb://user:password@127.0.0.1:3306/database` (`mysql://` is accepted too).
+- **Env override:** `MARIADB_RW_AXI_URL=mariadb://user:password@host:port/database` with a loopback host such as 127.0.0.1 (`mysql://` is accepted too).
 
 ## Scripts
 
