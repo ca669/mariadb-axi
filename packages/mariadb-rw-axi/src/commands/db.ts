@@ -1,5 +1,5 @@
-import { bool, expectPositionals, flag, parseArgs } from "../../../core/src/args.js";
-import { followUp, PROFILE_FLAG, rerunHint, shellQuote, targetFrom } from "../../../core/src/commands/common.js";
+import { bool, expectPositionals, flag, parseArgs, type ParsedArgs } from "../../../core/src/args.js";
+import { followUp, PROFILE_FLAG, rerunHint, shellQuote, targetFrom, withNextSteps } from "../../../core/src/commands/common.js";
 import { withSession } from "../../../core/src/connection.js";
 import { usageError } from "../../../core/src/errors.js";
 import { block, helpBlock, humanBytes, out } from "../../../core/src/render.js";
@@ -31,6 +31,13 @@ export async function dbCommand(args: string[]): Promise<string> {
   throw usageError(sub ? `unknown db subcommand '${sub}'` : "missing db subcommand", ["subcommands: create, drop"]);
 }
 
+/** db connects without a database, so a 1044 means the account lacks CREATE or DROP. */
+const accountLevelError =
+  (parsed: ParsedArgs) =>
+  (error: unknown): never => {
+    throw withNextSteps(error, parsed, { readSession: false, accountLevel: true });
+  };
+
 async function dbCreate(args: string[]): Promise<string> {
   const command = "mariadb-rw-axi db create";
   const parsed = parseArgs(args, [PROFILE_FLAG, { name: "--charset" }, { name: "--collation" }], command);
@@ -47,7 +54,7 @@ async function dbCreate(args: string[]): Promise<string> {
     if ((await s.all("SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", [name])).length > 0) return false;
     await s.execute(`CREATE DATABASE ${quoteIdent(name)}${charset ? ` CHARACTER SET ${charset}` : ""}${collation ? ` COLLATE ${collation}` : ""}`);
     return true;
-  });
+  }).catch(accountLevelError(parsed));
   return out(
     block({ db: { name, result: created ? "created" : "already exists (no-op)" } }),
     helpBlock([`Run \`${followUp(parsed, `import <file.sql> -d ${shellQuote(name)}`)}\` to load a dump`]),
@@ -72,7 +79,7 @@ async function dbDrop(args: string[]): Promise<string> {
     if (!info) return { exists: false as const };
     if (confirm) await s.execute(`DROP DATABASE ${quoteIdent(name)}`);
     return { exists: true as const, tables: Number(info.tables), size: humanBytes(Number(info.bytes)) };
-  });
+  }).catch(accountLevelError(parsed));
   if (!result.exists) return block({ db: { name, result: "does not exist (no-op)" } });
   if (!confirm) {
     return out(

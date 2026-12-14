@@ -181,7 +181,8 @@ async function importScript(parsed: ParsedArgs, file: string, path: string, { sk
     const cause = fromDriverError(error, describeTarget(target));
     throw new AxiError(`statement ${at} of ${scan.statements} failed - ${cause.message}`, cause.code, [
       `failed statement: ${snippet(withoutLeadingComments(current), 160)}`,
-      ...serverErrorHints(cause, parsed, { readSession: false }),
+      // Once statements were applied, rerunning the script would repeat them.
+      ...serverErrorHints(cause, parsed, { readSession: false, rerunSafe: applied === 0 }),
       `${applied} earlier statements were applied (autocommit)`,
     ]);
   } finally {

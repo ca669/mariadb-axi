@@ -41,12 +41,22 @@ export function followUp(parsed: ParsedArgs, rest: string, options: { database?:
   return [tool().name, rest, ...(profile ? ["-p", shellQuote(profile)] : []), ...(database ? ["-d", shellQuote(database)] : [])].join(" ");
 }
 
+export interface NextStepOptions {
+  /** A read-only session (the 1064 and 1049 hints differ for writes). */
+  readSession: boolean;
+  /** The command connects without a database, so 1044 is about the account's privileges, not a database to pick. */
+  accountLevel?: boolean;
+  /** Rerunning the command repeats nothing that was applied (default true); false leaves out the 1046 rerun hint. */
+  rerunSafe?: boolean;
+}
+
 /** MariaDB 1146 names the table as `Table '<db>.<table>' doesn't exist`. */
 const MISSING_TABLE = /^Table '([^'.]+)\.[^']*' doesn't exist/;
 
 /** Next steps for a server error, by its errno, on the connection this command used; [] for other errors. */
-export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: { readSession: boolean }): string[] {
+export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: NextStepOptions): string[] {
   const databases = `Run \`${followUp(parsed, "databases", { database: false })}\` to list the databases`;
+  const doctor = `Run \`${followUp(parsed, "doctor", { database: false })}\` to see what this account may do`;
   switch (serverErrno(error)) {
     case 1146: {
       // The missing table's database, which need not be the -d of this command.
@@ -63,7 +73,9 @@ export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: { 
       return [...(missing ? [`Run \`${followUp(parsed, `db create ${shellQuote(missing)}`, { database: false })}\` to create it`] : []), databases];
     }
     case 1044:
-      return [databases];
+      return [options.accountLevel ? doctor : databases];
+    case 1046:
+      return [...(options.rerunSafe === false ? [] : [rerunHint(parsed, { "--database": "<database>" }, "to pick a database")]), databases];
     case 1054:
       return [`Run \`${followUp(parsed, "describe <table>")}\` for its columns`];
     case 1064:
@@ -74,7 +86,7 @@ export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: { 
       ];
     case 1142:
     case 1143:
-      return [`Run \`${followUp(parsed, "doctor", { database: false })}\` to see what this account may do`];
+      return [doctor];
     case 1792: {
       const write = tool().writeCommand;
       return ["The statement writes data, so the read-only session refused it", ...(write ? [`Writes go through \`${followUp(parsed, write)}\``] : [])];
@@ -85,38 +97,66 @@ export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: { 
 }
 
 /** A server error with the next steps for its errno put first; anything else unchanged. */
-export function withNextSteps(error: unknown, parsed: ParsedArgs, options: { readSession: boolean }): unknown {
+export function withNextSteps(error: unknown, parsed: ParsedArgs, options: NextStepOptions): unknown {
   if (!(error instanceof AxiError)) return error;
   return withSuggestionsFirst(error, serverErrorHints(error, parsed, options));
 }
 
-/**
- * "Run `<this command, flags changed>` <why>": `set` replaces or adds flags (true for a boolean) and removes them (null).
- * An argument holding a password is never repeated: the hint then names the change only.
- */
-export function rerunHint(parsed: ParsedArgs, set: Record<string, string | true | null>, why: string): string {
-  const tokens = (name: string): string[] => {
+type RerunSet = Record<string, string | true | null>;
+
+/** A `<name>` value from `set` is a placeholder for the reader to fill in, shown unquoted like the ones in followUp(). */
+const PLACEHOLDER = /^<[\w-]+>$/;
+
+interface RerunArg {
+  text: string;
+  /** Inserted from `set` as a placeholder: printed unquoted. */
+  placeholder: boolean;
+}
+
+/** This command's arguments with flags changed: `set` replaces or adds flags (true for a boolean) and removes them (null). */
+function rerunArgs(parsed: ParsedArgs, set: RerunSet): RerunArg[] {
+  const given = (texts: readonly string[]): RerunArg[] => texts.map((text) => ({ text, placeholder: false }));
+  const tokens = (name: string): RerunArg[] => {
     const value = set[name];
-    return value === null || value === undefined ? [] : value === true ? [name] : [name, value];
+    if (value === null || value === undefined) return [];
+    if (value === true) return given([name]);
+    return [
+      { text: name, placeholder: false },
+      { text: value, placeholder: PLACEHOLDER.test(value) },
+    ];
   };
-  const args: string[] = [];
+  const args: RerunArg[] = [];
   const replaced = new Set<string>();
   let at = 0;
   for (const span of parsed.spans) {
     if (!Object.hasOwn(set, span.name)) continue;
-    args.push(...parsed.args.slice(at, span.start), ...(replaced.has(span.name) ? [] : tokens(span.name)));
+    args.push(...given(parsed.args.slice(at, span.start)), ...(replaced.has(span.name) ? [] : tokens(span.name)));
     replaced.add(span.name);
     at = span.end;
   }
-  args.push(...parsed.args.slice(at));
+  args.push(...given(parsed.args.slice(at)));
   // New flags go before a `--` terminator, after which they would read as positionals.
-  const end = args.indexOf("--");
+  const end = args.findIndex((arg) => !arg.placeholder && arg.text === "--");
   args.splice(end === -1 ? args.length : end, 0, ...Object.keys(set).filter((name) => !replaced.has(name)).flatMap(tokens));
-  if (args.some((arg) => redactSecrets(arg) !== arg)) {
+  return args;
+}
+
+/** The command reads its input from stdin: a positional `-` or `--file -`. */
+const readsStdin = (parsed: ParsedArgs): boolean => parsed.positionals.includes("-") || flag(parsed, "--file") === "-";
+
+/**
+ * "Run `<this command, flags changed>` <why>"; see rerunArgs() for `set`. A command that read stdin
+ * needs the same input again, so its hint says to pipe it in.
+ * An argument holding a password is never repeated: the hint then names the change only.
+ */
+export function rerunHint(parsed: ParsedArgs, set: RerunSet, why: string): string {
+  const args = rerunArgs(parsed, set);
+  if (args.some((arg) => redactSecrets(arg.text) !== arg.text)) {
     const change = Object.entries(set).map(([name, value]) => (value === null ? `without ${name}` : value === true ? `with ${name}` : `with ${name} ${value}`));
     return `Rerun the same command ${change.join(" ")} ${why}`;
   }
-  return `Run \`${[parsed.command, ...args.map(shellQuote)].join(" ")}\` ${why}`;
+  const command = [parsed.command, ...args.map((arg) => (arg.placeholder ? arg.text : shellQuote(arg.text)))].join(" ");
+  return readsStdin(parsed) ? `Pipe the same input into \`${command}\` ${why}` : `Run \`${command}\` ${why}`;
 }
 
 export function requireDatabase(target: Target, parsed: ParsedArgs, usage: string): string {

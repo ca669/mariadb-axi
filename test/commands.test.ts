@@ -10,6 +10,28 @@ import { ro, rw, useTestEnv } from "./helpers.js";
 
 vi.mock("mysql2", async () => ({ default: (await import("./fake-mysql.js")).default }));
 
+// sqlInput() reads `-` with readFileSync(0); withStdin() answers it.
+const stdin = vi.hoisted(() => ({ text: undefined as string | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const readFileSync = ((path: Parameters<typeof fs.readFileSync>[0], ...rest: unknown[]) =>
+    path === 0 && stdin.text !== undefined ? stdin.text : (fs.readFileSync as (...args: unknown[]) => unknown)(path, ...rest)) as typeof fs.readFileSync;
+  return { ...fs, default: { ...fs, readFileSync }, readFileSync };
+});
+
+/** Runs `fn` with `text` on stdin, for process.stdin streams and readFileSync(0) alike. */
+async function withStdin<T>(text: string, fn: () => Promise<T>): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  Object.defineProperty(process, "stdin", { value: Object.defineProperty(Readable.from([text]), "isTTY", { value: false }), configurable: true });
+  stdin.text = text;
+  try {
+    return await fn();
+  } finally {
+    stdin.text = undefined;
+    Object.defineProperty(process, "stdin", original);
+  }
+}
+
 beforeEach(() => {
   useTestEnv();
   resetFake();
@@ -345,6 +367,72 @@ describe("server errors name the next step", () => {
     const { stdout } = await ro("tables", "-p", "staging", "-d", "secret");
     expect(stdout).toContain("code: FORBIDDEN");
     expect(help(stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p staging` to list the databases\n");
+  });
+
+  it("doctor names the databases for 1049 and 1044 at connect", async () => {
+    fake.connectError = { errno: 1049, sqlMessage: "Unknown database 'nope'" };
+    expect(help((await ro("doctor", "-p", "staging", "-d", "nope")).stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p staging` to list the databases\n");
+    fake.connectError = { errno: 1044, sqlMessage: "Access denied for user 'agent'@'%' to database 'secret'" };
+    expect(help((await ro("doctor", "-p", "staging", "-d", "secret")).stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p staging` to list the databases\n");
+  });
+
+  it("db create and drop point at doctor for 1044", async () => {
+    const doctor = "help[1]:\n  - Run `mariadb-rw-axi doctor -p staging` to see what this account may do\n";
+    const denied = { error: { errno: 1044, sqlMessage: "Access denied for user 'agent'@'%' to database 'x'" } };
+    fake.responder = answer({ "SELECT 1 FROM information_schema.SCHEMATA": { columns: ["1"], rows: [] }, "CREATE DATABASE": denied });
+    expect(help((await rw("db", "create", "x", "-p", "staging")).stdout)).toBe(doctor);
+    fake.responder = answer({ "SELECT COUNT": { columns: ["tables", "bytes"], rows: [[2, 0]] }, "DROP DATABASE": denied });
+    expect(help((await rw("db", "drop", "x", "--confirm", "-p", "staging")).stdout)).toBe(doctor);
+    expect(sqls()).toContain("DROP DATABASE `x`");
+  });
+
+  it("1046 reruns with a database and lists the databases", async () => {
+    failWith("SELECT", 1046, "No database selected");
+    expect(help((await ro("query", "SELECT * FROM t", "-p", "staging")).stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-axi query 'SELECT * FROM t' -p staging --database <database>` to pick a database\n  - Run `mariadb-axi databases -p staging` to list the databases\n",
+    );
+    failWith("UPDATE", 1046, "No database selected");
+    expect(help((await rw("exec", "UPDATE t SET a = 1 WHERE id = 1", "-p", "staging")).stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-rw-axi exec 'UPDATE t SET a = 1 WHERE id = 1' -p staging --database <database>` to pick a database\n  - Run `mariadb-rw-axi databases -p staging` to list the databases\n",
+    );
+  });
+
+  it("1046 with a password in the arguments names the change only", async () => {
+    failWith("ALTER", 1046, "No database selected");
+    expect(help((await rw("exec", "ALTER USER app IDENTIFIED BY 'pw'", "-p", "staging")).stdout)).toBe(
+      "help[2]:\n  - Rerun the same command with --database <database> to pick a database\n  - Run `mariadb-rw-axi databases -p staging` to list the databases\n",
+    );
+  });
+
+  it("1046 on SQL from stdin says to pipe it in again", async () => {
+    failWith("SELECT", 1046, "No database selected");
+    const { stdout } = await withStdin("SELECT * FROM t", () => ro("query", "-", "-p", "staging"));
+    expect(help(stdout)).toContain("Pipe the same input into `mariadb-axi query - -p staging --database <database>` to pick a database");
+  });
+
+  it("a user argument that reads like a placeholder stays quoted", async () => {
+    failWith("<database>", 1046, "No database selected");
+    expect(help((await rw("exec", "<database>", "-p", "staging")).stdout)).toContain("Run `mariadb-rw-axi exec '<database>' -p staging --database <database>` to pick a database");
+  });
+
+  it("1046 in an import offers the rerun only while nothing was applied", async () => {
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "nodb.sql");
+    writeFileSync(file, "INSERT INTO t VALUES (1);\nINSERT INTO u VALUES (1);\n");
+    const databases = "  - Run `mariadb-rw-axi databases -p staging` to list the databases\n";
+    fake.responder = answer({ "INSERT INTO t": { error: { errno: 1046, sqlMessage: "No database selected" } } });
+    expect(help((await rw("import", file, "-p", "staging", "--confirm")).stdout)).toBe(
+      'help[4]:\n  - "failed statement: INSERT INTO t VALUES (1)"\n' +
+        `  - Run \`mariadb-rw-axi import ${file} -p staging --confirm --database <database>\` to pick a database\n${databases}  - 0 earlier statements were applied (autocommit)\n`,
+    );
+    fake.responder = answer({ "INSERT INTO t": { ok: { affectedRows: 1 } }, "INSERT INTO u": { error: { errno: 1046, sqlMessage: "No database selected" } } });
+    expect(help((await rw("import", file, "-p", "staging", "--confirm")).stdout)).toBe(
+      `help[3]:\n  - "failed statement: INSERT INTO u VALUES (1)"\n${databases}  - 1 earlier statements were applied (autocommit)\n`,
+    );
+  });
+
+  it("the --skip-use hint for a script from stdin says to pipe it in again", async () => {
+    const { stdout } = await withStdin("CREATE DATABASE blog;\nUSE blog;\nCREATE TABLE t (a INT);\n", () => rw("import", "-", "-p", "staging", "-d", "blog_copy"));
+    expect(stdout).toContain("Pipe the same input into `mariadb-rw-axi import - -p staging -d blog_copy --skip-use` to load everything into 'blog_copy'");
   });
 
   it("1143 points at doctor", async () => {
@@ -816,20 +904,16 @@ describe("mariadb-rw-axi", () => {
 
   it("removes the stdin spool after a preview and after a run", async () => {
     const spools = () => new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("mariadb-rw-axi-")));
-    const fromStdin = async (script: string, ...flags: string[]) => {
-      const stdin = Object.defineProperty(Readable.from([script]), "isTTY", { value: false });
-      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
-      Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-      const before = spools();
-      try {
+    const fromStdin = (script: string, ...flags: string[]) =>
+      withStdin(script, async () => {
+        const before = spools();
         const result = await rw("import", "-", ...flags);
         expect([...spools()].filter((name) => !before.has(name))).toEqual([]);
         return result;
-      } finally {
-        Object.defineProperty(process, "stdin", original);
-      }
-    };
-    expect((await fromStdin("DROP TABLE t;\n")).stdout).toContain("irreversible_statements[1]");
+      });
+    const preview = (await fromStdin("DROP TABLE t;\n")).stdout;
+    expect(preview).toContain("irreversible_statements[1]");
+    expect(preview).toContain("Nothing was run. Pipe the same input into `mariadb-rw-axi import - --confirm` to import");
     fake.responder = answer({ INSERT: { ok: { affectedRows: 1 } } });
     expect((await fromStdin("INSERT INTO t VALUES (1);\n", "--confirm")).stdout).toContain("affected_rows: 1");
     fake.responder = answer({ INSERT: { error: { errno: 1146, sqlMessage: "Table 'shop.t' doesn't exist" } } });

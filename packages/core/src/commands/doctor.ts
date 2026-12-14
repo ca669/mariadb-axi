@@ -4,7 +4,7 @@ import { summarizeGrants } from "../grants.js";
 import { block, helpBlock, out, type Obj } from "../render.js";
 import { describeTarget } from "../target.js";
 import { tool } from "../tool.js";
-import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, targetFrom, TIMEOUT_FLAG, timeoutMs } from "./common.js";
+import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, targetFrom, TIMEOUT_FLAG, timeoutMs, withNextSteps } from "./common.js";
 
 const SHOWN_PRIVILEGES = 8;
 
@@ -34,6 +34,8 @@ export async function doctorCommand(args: string[]): Promise<string> {
     const [info] = await s.all<Obj>("SELECT VERSION() AS version, CURRENT_USER() AS user, DATABASE() AS db, @@tx_read_only AS ro, @@global.read_only AS server_ro, CURRENT_ROLE() AS role");
     const grants = await s.all<Obj>("SHOW GRANTS");
     return { latency, info: info ?? {}, grants: grants.map((g) => String(Object.values(g)[0])) };
+  }).catch((error: unknown) => {
+    throw withNextSteps(error, parsed, { readSession: true });
   });
 
   const grants = summarizeGrants(facts.grants);

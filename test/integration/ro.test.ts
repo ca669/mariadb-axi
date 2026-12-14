@@ -124,6 +124,18 @@ describe("listing and schema", () => {
     expect(missing.stdout).toContain("code: NOT_FOUND");
   });
 
+  it("names the rerun with --database", async () => {
+    process.env["MARIADB_AXI_URL"] = rootUrl();
+    try {
+      const { stdout, exitCode } = await ro("query", "SELECT * FROM customers");
+      expect(exitCode, stdout).toBe(1);
+      expect(stdout).toContain("Run `mariadb-axi query 'SELECT * FROM customers' --database <database>` to pick a database");
+      expect(stdout).toContain("Run `mariadb-axi databases` to list the databases");
+    } finally {
+      process.env["MARIADB_AXI_URL"] = rootUrl(DB);
+    }
+  });
+
   it("unknown tables and databases name the next step", async () => {
     const table = await ro("query", "SELECT * FROM nope");
     expect(table.exitCode, table.stdout).toBe(1);
