@@ -1,6 +1,6 @@
 {
   "name": "mariadb-rw-axi",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "WRITE ACCESS - loopback hosts only. MariaDB CLI for agents that CAN MODIFY AND DROP DATA on local databases - exec, import, create/drop databases, plus every read-only mariadb-axi command. Use mariadb-axi for anything that is not a local dev database.",
   "type": "module",
   "keywords": [

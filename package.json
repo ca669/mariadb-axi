@@ -1,6 +1,6 @@
 {
   "name": "mariadb-axi-monorepo",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Monorepo for mariadb-axi (read-only) and mariadb-rw-axi (write, loopback only), MariaDB 10.11 CLIs for agents",
