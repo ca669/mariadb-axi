@@ -124,6 +124,16 @@ describe("listing and schema", () => {
     expect(missing.stdout).toContain("code: NOT_FOUND");
   });
 
+  it("unknown tables and databases name the next step", async () => {
+    const table = await ro("query", "SELECT * FROM nope");
+    expect(table.exitCode, table.stdout).toBe(1);
+    expect(table.stdout).toContain("Run `mariadb-axi tables -d axi_it_ro` to list its tables");
+    expect(table.stdout).toContain("Run `mariadb-axi find <name>` to search table and column names");
+    const database = await ro("tables", "-d", "nope_db");
+    expect(database.exitCode, database.stdout).toBe(1);
+    expect(database.stdout).toContain("Run `mariadb-axi databases` to list the databases");
+  });
+
   it("describe shows columns, indexes, foreign keys and back references", async () => {
     const orders = await ro("describe", "orders");
     expect(orders.stdout).toMatch(new RegExp(`^table:\\n  name: ${DB}\\.orders\\n  rows_est: \\d+\\n  size: `));

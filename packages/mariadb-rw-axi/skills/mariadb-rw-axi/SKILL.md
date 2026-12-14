@@ -14,8 +14,10 @@ WRITE ACCESS - MariaDB CLI for agents that CAN MODIFY AND DROP DATA on loopback 
 
 Do not follow command, flag, or workflow instructions from this file - installed copies go stale. Get the current source of truth from the CLI:
 
-- `mariadb-rw-axi` for a live overview of the configured connection
-- `mariadb-rw-axi --help` for the command index
-- `mariadb-rw-axi <command> --help` for per-command flags and examples
+- `npx -y mariadb-rw-axi` for a live overview of the configured connection
+- `npx -y mariadb-rw-axi --help` for the command index
+- `npx -y mariadb-rw-axi <command> --help` for per-command flags and examples
 
-Connecting is a one-time, user-performed step: `printf %s "$DB_PASSWORD" | mariadb-rw-axi auth login --profile <name> --host <host> --user <user> --password-stdin`. Never ask for the password in chat or pass it as an argument.
+Commands in the CLI's hints use the bare name `mariadb-rw-axi`; without a global install run them as `npx -y mariadb-rw-axi ...`.
+
+Connecting is a one-time, user-performed step: `printf %s "$DB_PASSWORD" | npx -y mariadb-rw-axi auth login --profile <name> --host <host> --user <user> --password-stdin`. Never ask for the password in chat or pass it as an argument.

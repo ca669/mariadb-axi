@@ -166,7 +166,7 @@ There are two ways to tell an agent about `mariadb-axi`. You only need one.
 | | Session hook | Skill |
 |---|---|---|
 | Install | `mariadb-axi setup hooks` | `npx skills add ca669/mariadb-axi --skill mariadb-axi` |
-| What the agent gets | a summary at every session start (about 200 tokens): the connection, the profiles, what the last session in this directory ran, and the commands to try | a short skill that loads when a task needs MariaDB and points at `mariadb-axi --help` |
+| What the agent gets | a summary at every session start (about 200 tokens): the connection, the profiles, what the last session in this directory ran, and the commands to try | a short skill that loads when a task needs MariaDB and points at `npx -y mariadb-axi --help` |
 | Cost | every session | only when the task needs it |
 | Agents | Claude Code, Codex, OpenCode | any agent that reads [Agent Skills](https://agentskills.io) |
 
@@ -206,7 +206,7 @@ help[3]:
 
 ### Skill
 
-`npx skills add ca669/mariadb-axi --skill mariadb-axi` installs [`skills/mariadb-axi/SKILL.md`](skills/mariadb-axi/SKILL.md). It carries no live state and no per-session cost: the agent loads it when a task needs MariaDB, and it points at `mariadb-axi --help` for current guidance. The file is generated from the CLI's own description, and CI fails when it is stale.
+`npx skills add ca669/mariadb-axi --skill mariadb-axi` installs [`skills/mariadb-axi/SKILL.md`](skills/mariadb-axi/SKILL.md). It carries no live state and no per-session cost: the agent loads it when a task needs MariaDB, and it points at `npx -y mariadb-axi --help` for current guidance. The file is generated from the CLI's own description, and CI fails when it is stale.
 
 MIT licensed.
 

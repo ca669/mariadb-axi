@@ -1,6 +1,6 @@
 import { bool, flag, intFlag, parseArgs } from "../../../core/src/args.js";
 import { rowsBlock, truncationHelp } from "../../../core/src/cells.js";
-import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, followUp, MAX_ROWS, rerunHint, shellQuote, sqlInput, targetFrom } from "../../../core/src/commands/common.js";
+import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, followUp, MAX_ROWS, rerunHint, shellQuote, sqlInput, targetFrom, withNextSteps } from "../../../core/src/commands/common.js";
 import { withSession } from "../../../core/src/connection.js";
 import { block, helpBlock, out, snippet, type Obj } from "../../../core/src/render.js";
 import { describeTarget } from "../../../core/src/target.js";
@@ -62,6 +62,8 @@ export async function execCommand(args: string[]): Promise<string> {
     const outcome = await s.run(sql, limit, [], MAX_ROWS);
     const warnings = outcome.kind === "ok" && outcome.warnings > 0 ? await s.all<Obj>("SHOW WARNINGS") : [];
     return { outcome, warnings };
+  }).catch((error: unknown) => {
+    throw withNextSteps(error, parsed, { readSession: false });
   });
   if (outcome.kind === "rows") return out(rowsBlock(outcome, bool(parsed, "--full"), limit), helpBlock(truncationHelp(outcome, MAX_ROWS, parsed)));
 

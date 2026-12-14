@@ -22,6 +22,7 @@ import {
   targetFrom,
   TIMEOUT_FLAG,
   timeoutMs,
+  withNextSteps,
 } from "./common.js";
 
 const MAX_LIST = 10_000;
@@ -32,7 +33,8 @@ const n = (value: unknown): number => (value === null || value === undefined ? 0
 async function read<T>(target: Target, parsed: ParsedArgs, fn: (s: Session) => Promise<T>): Promise<T> {
   try {
     return await withSession(target, { readOnly: true, timeoutMs: timeoutMs(parsed) }, fn);
-  } catch (error) {
+  } catch (thrown) {
+    const error = withNextSteps(thrown, parsed, { readSession: true });
     if (!(error instanceof AxiError) || error.code !== "TIMEOUT") throw error;
     throw new AxiError(error.message, error.code, [`Check the plan with \`${followUp(parsed, 'explain "<select>"')}\` and narrow the query to an indexed WHERE`, ...error.suggestions]);
   }
@@ -72,8 +74,9 @@ export async function databasesCommand(args: string[]): Promise<string> {
   expectPositionals(parsed, 0, command);
   const limit = intFlag(parsed, "--limit", 100, { min: 1, max: MAX_LIST });
   const target = await targetFrom(parsed);
+  // Listing needs no default database, and one that was dropped would fail the connect with 1049.
   const rows = await read(
-    target,
+    { ...target, database: undefined },
     parsed,
     (s) =>
       s.all<{ name: string; tables: unknown; bytes: unknown }>(

@@ -1,9 +1,9 @@
-import { accessSync, constants, createWriteStream, mkdtempSync } from "node:fs";
+import { accessSync, constants, createWriteStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { bool, expectPositionals, parseArgs } from "../../../core/src/args.js";
-import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, rerunHint, targetFrom } from "../../../core/src/commands/common.js";
+import { bool, expectPositionals, parseArgs, type ParsedArgs } from "../../../core/src/args.js";
+import { CONNECTION_FLAGS, CONNECTION_FLAGS_HELP, rerunHint, serverErrorHints, targetFrom, withNextSteps } from "../../../core/src/commands/common.js";
 import { openSession, withSession } from "../../../core/src/connection.js";
 import { AxiError, fromDriverError, usageError } from "../../../core/src/errors.js";
 import { block, helpBlock, out, snippet, type Obj } from "../../../core/src/render.js";
@@ -84,15 +84,24 @@ export async function importCommand(args: string[]): Promise<string> {
   const followUse = bool(parsed, "--follow-use");
   if (skipUse && followUse) throw usageError("pass --skip-use or --follow-use, not both");
   const [file] = expectPositionals(parsed, 1, `${command} <file.sql|->`);
-  const path = file === "-" ? await spoolStdin() : file!;
   if (file !== "-") {
     try {
-      accessSync(path, constants.R_OK);
+      accessSync(file!, constants.R_OK);
     } catch {
       throw usageError(`cannot read '${file}'`);
     }
+    return importScript(parsed, file!, file!, { skipUse, followUse });
   }
+  const path = await spoolStdin();
+  try {
+    return await importScript(parsed, file, path, { skipUse, followUse });
+  } finally {
+    rmSync(dirname(path), { recursive: true, force: true });
+  }
+}
 
+/** Runs the script at `path`; `file` is what the user passed (`-` for stdin). */
+async function importScript(parsed: ParsedArgs, file: string, path: string, { skipUse, followUse }: { skipUse: boolean; followUse: boolean }): Promise<string> {
   // Pass 1 reads only what the preview needs, so dumps larger than memory work.
   const scan = scanScript(path);
   if (scan.statements === 0) throw usageError("the script has no statements");
@@ -141,7 +150,9 @@ export async function importCommand(args: string[]): Promise<string> {
 
   const started = Date.now();
   const missing = await missingDefiners(target, scan.definers);
-  const session = await openSession(target, { readOnly: false });
+  const session = await openSession(target, { readOnly: false }).catch((error: unknown) => {
+    throw withNextSteps(error, parsed, { readSession: false });
+  });
   let affected = 0;
   let applied = 0;
   let warningCount = 0;
@@ -170,6 +181,7 @@ export async function importCommand(args: string[]): Promise<string> {
     const cause = fromDriverError(error, describeTarget(target));
     throw new AxiError(`statement ${at} of ${scan.statements} failed - ${cause.message}`, cause.code, [
       `failed statement: ${snippet(withoutLeadingComments(current), 160)}`,
+      ...serverErrorHints(cause, parsed, { readSession: false }),
       `${applied} earlier statements were applied (autocommit)`,
     ]);
   } finally {
@@ -254,10 +266,16 @@ async function missingDefiners(target: Target, definers: string[]): Promise<stri
   }
 }
 
-/** stdin is read twice (preview scan, then the run), so it goes to a temp file first. */
+/** stdin is read twice (preview scan, then the run), so it goes to a temp file first; the caller removes its directory. */
 async function spoolStdin(): Promise<string> {
   if (process.stdin.isTTY) throw usageError("no script on stdin");
-  const path = join(mkdtempSync(join(tmpdir(), "mariadb-rw-axi-")), "stdin.sql");
-  await pipeline(process.stdin, createWriteStream(path));
+  const dir = mkdtempSync(join(tmpdir(), "mariadb-rw-axi-"));
+  const path = join(dir, "stdin.sql");
+  try {
+    await pipeline(process.stdin, createWriteStream(path));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
   return path;
 }

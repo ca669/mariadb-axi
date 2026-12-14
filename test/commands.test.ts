@@ -1,5 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { decode } from "@toon-format/toon";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { helpBlock } from "../packages/core/src/render.js";
@@ -277,6 +279,145 @@ const json = async (run: typeof ro, ...argv: string[]) => {
   const { stdout, exitCode } = await run(...argv, "--json");
   return { value: JSON.parse(stdout) as Record<string, any>, exitCode };
 };
+
+describe("server errors name the next step", () => {
+  beforeEach(() => {
+    const config = { profiles: { staging: { host: "127.0.0.1", port: 3306, user: "agent", password: false } } };
+    for (const prefix of ["MARIADB_AXI", "MARIADB_RW_AXI"]) writeFileSync(join(process.env[`${prefix}_CONFIG_DIR`]!, "config.json"), JSON.stringify(config));
+  });
+  const help = (stdout: string) => stdout.slice(stdout.indexOf("help["));
+  const failWith = (prefix: string, errno: number, sqlMessage: string) => (fake.responder = answer({ [prefix]: { error: { errno, sqlMessage } } }));
+
+  it("1146 lists the tables and searches names on the same connection", async () => {
+    failWith("SELECT", 1146, "Table 'shop.nope' doesn't exist");
+    const { stdout, exitCode } = await ro("query", "SELECT * FROM nope", "-p", "staging", "-d", "shop");
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain("code: NOT_FOUND");
+    expect(help(stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-axi tables -d shop -p staging` to list its tables\n  - Run `mariadb-axi find <name> -p staging` to search table and column names\n",
+    );
+  });
+
+  it("1146 names the missing table's database, not the -d of the command", async () => {
+    failWith("SELECT", 1146, "Table 'other.nope' doesn't exist");
+    expect(help((await ro("sample", "other.nope", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-axi tables -d other -p staging` to list its tables\n  - Run `mariadb-axi find <name> -p staging` to search table and column names\n",
+    );
+    // No -d and no database on the profile: the message still names it.
+    expect(help((await ro("query", "SELECT * FROM other.nope", "-p", "staging")).stdout)).toContain("Run `mariadb-axi tables -d other -p staging` to list its tables");
+  });
+
+  it("1146 without a database in the message falls back to -d or a placeholder", async () => {
+    failWith("SELECT", 1146, "Table 'nope' doesn't exist");
+    expect(help((await ro("query", "SELECT * FROM nope", "-p", "staging", "-d", "shop")).stdout)).toContain("Run `mariadb-axi tables -p staging -d shop` to list its tables");
+    expect(help((await ro("query", "SELECT * FROM nope", "-p", "staging")).stdout)).toContain("Run `mariadb-axi tables -d <database> -p staging` to list its tables");
+  });
+
+  it("1049 while connecting lists the databases without -d", async () => {
+    fake.connectError = { errno: 1049, sqlMessage: "Unknown database 'nope'" };
+    const { stdout } = await ro("tables", "-p", "staging", "-d", "nope");
+    expect(stdout).toContain("code: NOT_FOUND");
+    expect(help(stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p staging` to list the databases\n");
+  });
+
+  it("1049 from the profile's database lists the databases, and databases connects without one", async () => {
+    const config = { profiles: { gone: { host: "127.0.0.1", port: 3306, user: "agent", password: false, database: "gone" } } };
+    writeFileSync(join(process.env["MARIADB_AXI_CONFIG_DIR"]!, "config.json"), JSON.stringify(config));
+    fake.connectError = { errno: 1049, sqlMessage: "Unknown database 'gone'" };
+    expect(help((await ro("tables", "-p", "gone")).stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p gone` to list the databases\n");
+    resetFake();
+    fake.responder = answer({ "SELECT s.SCHEMA_NAME": { columns: ["name", "tables", "bytes"], rows: [["shop", 2, 0]] } });
+    const { stdout, exitCode } = await ro("databases", "-p", "gone");
+    expect(exitCode, stdout).toBe(0);
+    expect(fake.connections[0]!.options["database"]).toBeUndefined();
+    expect(stdout).toContain("default: gone");
+  });
+
+  it("1049 in exec offers db create before the databases", async () => {
+    fake.connectError = { errno: 1049, sqlMessage: "Unknown database 'shop_new'" };
+    expect(help((await rw("exec", "UPDATE t SET a = 1 WHERE id = 1", "-p", "staging", "-d", "shop_new")).stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-rw-axi db create shop_new -p staging` to create it\n  - Run `mariadb-rw-axi databases -p staging` to list the databases\n",
+    );
+  });
+
+  it("1044 lists the databases without -d", async () => {
+    fake.connectError = { errno: 1044, sqlMessage: "Access denied for user 'agent'@'%' to database 'secret'" };
+    const { stdout } = await ro("tables", "-p", "staging", "-d", "secret");
+    expect(stdout).toContain("code: FORBIDDEN");
+    expect(help(stdout)).toBe("help[1]:\n  - Run `mariadb-axi databases -p staging` to list the databases\n");
+  });
+
+  it("1143 points at doctor", async () => {
+    failWith("SELECT", 1143, "SELECT command denied to user 'agent'@'localhost' for column 'pw' in table 'customers'");
+    expect(help((await ro("query", "SELECT pw FROM customers", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[1]:\n  - Run `mariadb-axi doctor -p staging` to see what this account may do\n",
+    );
+  });
+
+  it("1054 points at describe", async () => {
+    failWith("SELECT", 1054, "Unknown column 'nope' in 'field list'");
+    expect(help((await ro("query", "SELECT nope FROM orders", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[1]:\n  - Run `mariadb-axi describe <table> -p staging -d shop` for its columns\n",
+    );
+  });
+
+  it("1064 names the quoting of read sessions, and plain MariaDB syntax for exec", async () => {
+    failWith("SELECT", 1064, "You have an error in your SQL syntax near 'FORM orders'");
+    expect(help((await ro("query", "SELECT * FORM orders", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[1]:\n  - Check the statement - read sessions use default MariaDB quoting with backticks for identifiers and single quotes for strings\n",
+    );
+    failWith("UPDATE", 1064, "You have an error in your SQL syntax near 'SETT a = 1'");
+    expect(help((await rw("exec", "UPDATE orders SETT a = 1 WHERE id = 1", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[1]:\n  - Check the statement against MariaDB syntax\n",
+    );
+  });
+
+  it("1142 points at doctor without -d", async () => {
+    failWith("SELECT", 1142, "SELECT command denied to user 'agent'@'localhost' for table 'secrets'");
+    const { stdout } = await ro("query", "SELECT * FROM secrets", "-p", "staging", "-d", "shop");
+    expect(stdout).toContain("code: FORBIDDEN");
+    expect(help(stdout)).toBe("help[1]:\n  - Run `mariadb-axi doctor -p staging` to see what this account may do\n");
+  });
+
+  it("1792 explains the read-only session and names exec only in mariadb-rw-axi", async () => {
+    failWith("SELECT", 1792, "Cannot execute statement in a READ ONLY transaction");
+    expect(help((await ro("query", "SELECT bump()", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      "help[1]:\n  - The statement writes data, so the read-only session refused it\n",
+    );
+    expect(help((await rw("query", "SELECT bump()", "-p", "staging", "-d", "shop")).stdout)).toBe(
+      'help[2]:\n  - The statement writes data, so the read-only session refused it\n  - Writes go through `mariadb-rw-axi exec "<sql>" -p staging -d shop`\n',
+    );
+  });
+
+  it("leaves other server errors unchanged", async () => {
+    failWith("SELECT", 1366, "Incorrect integer value");
+    const { stdout, exitCode } = await ro("query", "SELECT 1", "-p", "staging", "-d", "shop");
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain("code: SQL_ERROR");
+    expect(stdout).not.toContain("help[");
+  });
+
+  it("1049 while an import connects offers db create and lists the databases without -d", async () => {
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "ok.sql");
+    writeFileSync(file, "INSERT INTO t VALUES (1);\n");
+    fake.connectError = { errno: 1049, sqlMessage: "Unknown database 'nope'" };
+    const { stdout } = await rw("import", file, "-p", "staging", "-d", "nope", "--confirm");
+    expect(stdout).toContain("code: NOT_FOUND");
+    expect(help(stdout)).toBe(
+      "help[2]:\n  - Run `mariadb-rw-axi db create nope -p staging` to create it\n  - Run `mariadb-rw-axi databases -p staging` to list the databases\n",
+    );
+  });
+
+  it("adds the hints after the failed statement of an import", async () => {
+    const file = join(process.env["MARIADB_RW_AXI_CONFIG_DIR"]!, "bad.sql");
+    writeFileSync(file, "INSERT INTO nope VALUES (1);\n");
+    failWith("INSERT", 1146, "Table 'shop.nope' doesn't exist");
+    expect(help((await rw("import", file, "-p", "staging", "-d", "shop", "--confirm")).stdout)).toBe(
+      'help[4]:\n  - "failed statement: INSERT INTO nope VALUES (1)"\n' +
+        "  - Run `mariadb-rw-axi tables -d shop -p staging` to list its tables\n  - Run `mariadb-rw-axi find <name> -p staging` to search table and column names\n  - 0 earlier statements were applied (autocommit)\n",
+    );
+  });
+});
 
 describe("schema commands", () => {
   it("requires a database before connecting", async () => {
@@ -671,6 +812,28 @@ describe("mariadb-rw-axi", () => {
     expect(preview.stdout).toContain("irreversible_statements[2]{at,statement}:");
     expect(preview.stdout).toMatch(/\n {2}1,[^\n]*DROP TABLE a"?\n {2}3,[^\n]*DELETE FROM b\n/);
     expect(fake.connections).toHaveLength(0);
+  });
+
+  it("removes the stdin spool after a preview and after a run", async () => {
+    const spools = () => new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("mariadb-rw-axi-")));
+    const fromStdin = async (script: string, ...flags: string[]) => {
+      const stdin = Object.defineProperty(Readable.from([script]), "isTTY", { value: false });
+      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+      const before = spools();
+      try {
+        const result = await rw("import", "-", ...flags);
+        expect([...spools()].filter((name) => !before.has(name))).toEqual([]);
+        return result;
+      } finally {
+        Object.defineProperty(process, "stdin", original);
+      }
+    };
+    expect((await fromStdin("DROP TABLE t;\n")).stdout).toContain("irreversible_statements[1]");
+    fake.responder = answer({ INSERT: { ok: { affectedRows: 1 } } });
+    expect((await fromStdin("INSERT INTO t VALUES (1);\n", "--confirm")).stdout).toContain("affected_rows: 1");
+    fake.responder = answer({ INSERT: { error: { errno: 1146, sqlMessage: "Table 'shop.t' doesn't exist" } } });
+    expect((await fromStdin("INSERT INTO t VALUES (1);\n", "--confirm")).exitCode).toBe(1);
   });
 
   it("reports which import statement failed and what was applied", async () => {

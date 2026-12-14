@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { flag, intFlag, type FlagSpec, type ParsedArgs } from "../args.js";
-import { usageError } from "../errors.js";
+import { AxiError, serverErrno, usageError, withSuggestionsFirst } from "../errors.js";
 import { redactSecrets } from "../secrets.js";
 import { resolveTarget, type Target } from "../target.js";
 import { tool } from "../tool.js";
@@ -39,6 +39,55 @@ export function followUp(parsed: ParsedArgs, rest: string, options: { database?:
   const profile = flag(parsed, "--profile");
   const database = options.database === false ? undefined : flag(parsed, "--database");
   return [tool().name, rest, ...(profile ? ["-p", shellQuote(profile)] : []), ...(database ? ["-d", shellQuote(database)] : [])].join(" ");
+}
+
+/** MariaDB 1146 names the table as `Table '<db>.<table>' doesn't exist`. */
+const MISSING_TABLE = /^Table '([^'.]+)\.[^']*' doesn't exist/;
+
+/** Next steps for a server error, by its errno, on the connection this command used; [] for other errors. */
+export function serverErrorHints(error: unknown, parsed: ParsedArgs, options: { readSession: boolean }): string[] {
+  const databases = `Run \`${followUp(parsed, "databases", { database: false })}\` to list the databases`;
+  switch (serverErrno(error)) {
+    case 1146: {
+      // The missing table's database, which need not be the -d of this command.
+      const db = error instanceof AxiError ? MISSING_TABLE.exec(error.message)?.[1] : undefined;
+      const tables = db
+        ? followUp(parsed, `tables -d ${shellQuote(db)}`, { database: false })
+        : flag(parsed, "--database")
+          ? followUp(parsed, "tables")
+          : followUp(parsed, "tables -d <database>", { database: false });
+      return [`Run \`${tables}\` to list its tables`, `Run \`${followUp(parsed, "find <name>", { database: false })}\` to search table and column names`];
+    }
+    case 1049: {
+      const missing = options.readSession ? undefined : flag(parsed, "--database");
+      return [...(missing ? [`Run \`${followUp(parsed, `db create ${shellQuote(missing)}`, { database: false })}\` to create it`] : []), databases];
+    }
+    case 1044:
+      return [databases];
+    case 1054:
+      return [`Run \`${followUp(parsed, "describe <table>")}\` for its columns`];
+    case 1064:
+      return [
+        options.readSession
+          ? "Check the statement - read sessions use default MariaDB quoting with backticks for identifiers and single quotes for strings"
+          : "Check the statement against MariaDB syntax",
+      ];
+    case 1142:
+    case 1143:
+      return [`Run \`${followUp(parsed, "doctor", { database: false })}\` to see what this account may do`];
+    case 1792: {
+      const write = tool().writeCommand;
+      return ["The statement writes data, so the read-only session refused it", ...(write ? [`Writes go through \`${followUp(parsed, write)}\``] : [])];
+    }
+    default:
+      return [];
+  }
+}
+
+/** A server error with the next steps for its errno put first; anything else unchanged. */
+export function withNextSteps(error: unknown, parsed: ParsedArgs, options: { readSession: boolean }): unknown {
+  if (!(error instanceof AxiError)) return error;
+  return withSuggestionsFirst(error, serverErrorHints(error, parsed, options));
 }
 
 /**
